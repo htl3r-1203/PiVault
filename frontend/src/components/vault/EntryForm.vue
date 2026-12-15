@@ -106,6 +106,8 @@ function submit() {
         :invalid="!!errors.password"
         :describedby="errors.password ? `${formId}-pw-err` : undefined"
         :maxlength="LIMITS.password"
+        generator
+        strength
       />
       <span v-if="errors.password" :id="`${formId}-pw-err`" class="field__error">{{ errors.password }}</span>
     </div>

@@ -9,7 +9,24 @@ export interface GeneratorOptions {
   symbols: boolean
 }
 
-export const GENERATOR_LIMITS = { min: 8, max: 128 } as const
+/** Zulässige Passwortlänge. 12 Zeichen sind die Untergrenze, unter der auch ein gemischter Zeichenvorrat zu schwach wird. */
+export const GENERATOR_LIMITS = { min: 12, max: 128 } as const
+
+/** Sichere Voreinstellung: 20 Zeichen aus allen vier Zeichenarten (ca. 128 Bit) */
+export const DEFAULT_GENERATOR_OPTIONS: Readonly<GeneratorOptions> = Object.freeze({
+  length: 20,
+  lowercase: true,
+  uppercase: true,
+  digits: true,
+  symbols: true,
+})
+
+/** Rundet auf eine ganze Zahl und begrenzt auf GENERATOR_LIMITS. Ungültige Eingaben ergeben null. */
+export function clampLength(raw: number | string): number | null {
+  const n = Math.round(Number(raw))
+  if (raw === '' || !Number.isFinite(n)) return null
+  return Math.min(GENERATOR_LIMITS.max, Math.max(GENERATOR_LIMITS.min, n))
+}
 
 const CHARSETS = {
   lowercase: 'abcdefghijklmnopqrstuvwxyz',
@@ -97,6 +114,31 @@ export function generatePassword(options: GeneratorOptions): string {
 export function estimateEntropyBits(options: GeneratorOptions): number {
   const size = poolSize(options)
   return size > 1 ? Math.floor(options.length * Math.log2(size)) : 0
+}
+
+/**
+ * Grobe Schätzung für ein beliebiges, auch von Hand getipptes Passwort: Zeichenvorrat (nach den
+ * vorkommenden Zeichenarten) × Länge, wobei wiederholte Zeichen nur zu einem Viertel zählen.
+ * Ein Wörterbuch wird NICHT geprüft; echte Wörter und bekannte Muster sind schwächer, als die Zahl nahelegt.
+ * Für Passwörter aus dem Generator gilt stattdessen estimateEntropyBits() (die Zeichen sind dort zufällig).
+ */
+export function estimatePasswordBits(password: string): number {
+  const chars = Array.from(password)
+  if (chars.length === 0) return 0
+  let pool = 0
+  if (chars.some((c) => c >= 'a' && c <= 'z')) pool += 26
+  if (chars.some((c) => c >= 'A' && c <= 'Z')) pool += 26
+  if (chars.some((c) => c >= '0' && c <= '9')) pool += 10
+  if (chars.some((c) => c <= '~' && !/[a-zA-Z0-9]/.test(c))) pool += 33 // druckbare ASCII-Zeichen inkl. Leerzeichen
+  if (chars.some((c) => c > '~')) pool += 64 // Umlaute und andere Nicht-ASCII-Zeichen
+  if (pool < 2) return 0
+  const seen = new Set<string>()
+  let effective = 0
+  for (const c of chars) {
+    effective += seen.has(c) ? 0.25 : 1
+    seen.add(c)
+  }
+  return Math.floor(effective * Math.log2(pool))
 }
 
 export type StrengthLevel = 'weak' | 'fair' | 'good' | 'strong'
