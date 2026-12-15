@@ -212,5 +212,5 @@ describe.skipIf(!BENCH)('Zeitmessung (nur mit KDF_BENCH=1)', () => {
       lines.push(`m=${m / 1024} MiB t=${t}: ${ms.toFixed(0)} ms`)
     }
     console.info(lines.join('\n'))
-  })
+  }, 300_000) // langsame Geräte brauchen deutlich länger als die üblichen 5 s
 })
