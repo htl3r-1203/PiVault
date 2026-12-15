@@ -33,7 +33,6 @@ const items = computed<NavItem[]>(() => {
       count: ready ? vault.state.entries.filter((e) => e.favorite).length : undefined,
     },
     { name: 'vaults', label: 'Tresore', icon: 'vault' },
-    { name: 'generator', label: 'Passwortgenerator', icon: 'refresh' },
     { name: 'settings', label: 'Einstellungen', icon: 'settings' },
   ]
 })

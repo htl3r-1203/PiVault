@@ -15,7 +15,7 @@ declare module 'vue-router' {
 const DIALOG_ROUTES = ['landing', 'login', 'register']
 
 // Die Landingpage ist der Einstieg und wird sofort geladen. Alles andere (Anmeldung, Dashboard,
-// Generator, Einstellungen) wird erst bei Bedarf nachgeladen, damit das Start-Bundle klein bleibt.
+// Einstellungen) wird erst bei Bedarf nachgeladen, damit das Start-Bundle klein bleibt.
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
@@ -62,10 +62,11 @@ const router = createRouter({
           meta: { scope: 'favorites' },
         },
         { path: '/vaults', name: 'vaults', component: () => import('../views/VaultsView.vue') },
-        { path: '/generator', name: 'generator', component: () => import('../views/GeneratorView.vue') },
         { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
       ],
     },
+    // Der Passwortgenerator ist Teil des Eintragsformulars; alte Lesezeichen auf /generator führen zum Dashboard
+    { path: '/generator', redirect: { name: 'dashboard' } },
     // Unbekannte Pfade führen zur öffentlichen Startseite (kein Redirect-Loop: "/" ist immer erreichbar)
     { path: '/:pathMatch(.*)*', redirect: { name: 'landing' } },
   ],

@@ -15,7 +15,7 @@ const features: { icon: IconName; title: string; text: string; status: Status }[
   {
     icon: 'refresh',
     title: 'Passwortgenerator',
-    text: 'Zufällige Passwörter mit einstellbarer Länge und Zeichenarten, direkt im Browser erzeugt.',
+    text: 'Im Eintragsformular einblendbar: zufällige Passwörter mit einstellbarer Länge und Zeichenarten, direkt im Browser erzeugt.',
     status: 'available',
   },
   {

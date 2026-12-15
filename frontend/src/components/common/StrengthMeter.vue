@@ -27,8 +27,13 @@ const filled = computed(() => ({ weak: 1, fair: 2, good: 3, strong: 4 })[strengt
 
 .meter__bars {
   display: grid;
-  grid-template-columns: repeat(4, 2.25rem);
+  flex: 0 1 9.5rem;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
+}
+
+.meter__label {
+  white-space: nowrap;
 }
 
 .meter__bar {
