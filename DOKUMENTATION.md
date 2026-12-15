@@ -470,7 +470,9 @@ Schlüssel-/Tresorfelder sind abgebildet, aber **kein Code verwendet `Vault`/`Va
 #### `backend/app/__init__.py`, `api/__init__.py`, `core/__init__.py`, `db/__init__.py`, `schemas/__init__.py`, `tests/__init__.py`
 Leere Paketmarkierungen.
 
-#### `backend/tests/` – Tests (94 Tests, echte MariaDB)
+#### `backend/tests/` – Tests (149 Testfälle, echte MariaDB)
+
+Stand der letzten Ausführung: `149 passed`. Die Zahlen in der Spalte „Tests“ sind Testfunktionen im Code; parametrisierte Tests laufen mehrfach, deshalb ist die Summe der Testfälle höher (63+15+14+2 = 94 Funktionen). Ausführung siehe unten.
 
 | Datei | Tests | Inhalt |
 |---|---|---|
@@ -481,6 +483,29 @@ Leere Paketmarkierungen.
 | `test_health.py` | 2 | Health ok und 503 bei DB-Ausfall |
 
 **Imports der Tests:** `app.main.app`, `app.api.deps`, `app.core.rate_limit`, `app.db.session`, `app.core.config`.
+
+**Tests ausführen** (die Tests laufen nur gegen die Datenbank `pivault_test` und brechen sonst ab; die Datenbank im Compose-Setup ist von außen nicht erreichbar, daher eine eigene Wegwerf-DB):
+
+```bash
+# 1. Test-Datenbank starten (Schema aus database/schema.sql, eigener Container)
+docker run -d --name pivault-test-db -p 127.0.0.1:33306:3306 \
+  -e MARIADB_DATABASE=pivault_test -e MARIADB_USER=pivault_test \
+  -e MARIADB_PASSWORD=testpass -e MARIADB_ROOT_PASSWORD=rootpass \
+  -v "$PWD/database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" \
+  mariadb:11.4
+
+# 2. Tests in einem Python-3.13-Container ausführen (Code nur lesend eingebunden)
+docker run --rm --network host -v "$PWD/backend:/srv:ro" -w /srv \
+  -e PYTHONDONTWRITEBYTECODE=1 \
+  -e DB_HOST=127.0.0.1 -e DB_PORT=33306 -e DB_NAME=pivault_test \
+  -e DB_USER=pivault_test -e DB_PASSWORD=testpass \
+  python:3.13-slim sh -c "pip install -q -r requirements-dev.txt && pytest -q -p no:cacheprovider"
+
+# 3. Aufräumen (entfernt nur den Test-Container)
+docker rm -f pivault-test-db
+```
+
+Einzelne Tests: `pytest -q tests/test_auth.py` oder `pytest -q -k lockout`. Letzter Lauf auf dem Raspberry Pi 5: `149 passed in 30.37s`.
 
 ---
 

@@ -8,7 +8,6 @@ const nav: { icon: IconName; label: string; active?: boolean }[] = [
   { icon: 'list', label: 'Alle Einträge', active: true },
   { icon: 'star', label: 'Favoriten' },
   { icon: 'vault', label: 'Tresore' },
-  { icon: 'refresh', label: 'Generator' },
   { icon: 'settings', label: 'Einstellungen' },
 ]
 
