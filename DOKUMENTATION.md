@@ -4,11 +4,11 @@ Stand: 24.11.2026. Diese Dokumentation beschreibt **jede Datei** des Repositorys
 Abhängigkeiten sowie die Zusammenhänge zwischen den Modulen. Sie basiert auf dem tatsächlichen Code, nicht auf der
 Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
 
-> **Wichtigster Fakt vorab:** Es gibt im gesamten Repository **noch keinen Code für die clientseitige
-> Verschlüsselung** und keine Tresor-API. Verschlüsselt/gesichert ist heute nur die *Anmeldung* (Argon2id, Sessions,
-> CSRF, TLS-Option). Die Datenbank ist für die spätere Verschlüsselung vorbereitet, aber die Tabellen `vaults` und
-> `vault_entries` werden von keinem Code beschrieben. Die Tresor-Oberfläche im Frontend arbeitet mit Demo-Daten im
-> Arbeitsspeicher (Details in Abschnitt 4 und 5).
+> **Wichtigster Fakt vorab (Stand KAN-39):** Das Backend hat jetzt eine **Tresor-API** (Schlüsselpaket, Tresore, Einträge;
+> Abschnitt 9) und die Datenbank ein angepasstes Schema (Abschnitt 11). Die clientseitigen Krypto-Bausteine liegen in
+> `frontend/src/crypto/` (AAD-Format: Abschnitt 10), sind aber **noch nicht an die Oberfläche angebunden**: Die Tresor-Oberfläche
+> arbeitet weiter mit Demo-Daten im Arbeitsspeicher, es gibt keinen Masterpasswort-Dialog und kein produktives `VaultRepository`
+> (Details in Abschnitt 4 und 5). Die Abschnitte 3, 4 und 7 beschreiben teilweise noch den Stand vor KAN-39.
 
 ## Inhaltsverzeichnis
 
@@ -26,6 +26,9 @@ Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
 6. [Import- und Abhängigkeitsgraphen](#6-import--und-abhängigkeitsgraphen)
 7. [Wo die Verschlüsselung später andockt](#7-wo-die-verschlüsselung-später-andockt)
 8. [Bekannte Lücken und Hinweise](#8-bekannte-lücken-und-hinweise)
+9. [REST-API für Schlüsselpaket, Tresore und Einträge (KAN-39)](#9-rest-api-für-schlüsselpaket-tresore-und-einträge-kan-39)
+10. [AAD-Format der clientseitigen Verschlüsselung (Version 1)](#10-aad-format-der-clientseitigen-verschlüsselung-version-1-seit-kan-39)
+11. [Migration 002 – UUID-IDs, Formatversion, Revision](#11-migration-002--uuid-ids-formatversion-revision)
 
 ---
 
@@ -40,7 +43,7 @@ Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
 │ Apache httpd 2.4            │   /api → :8000   │ FastAPI + Uvicorn        │   SQLAlchemy + PyMySQL     │ "database"        │
 │ • liefert dist/ aus (SPA)   │                  │ • Auth, Sessions, CSRF   │                            │ MariaDB 11.4      │
 │ • TLS, CSP, Security-Header │                  │ • Rate-Limit, Hashing    │                            │ • users, sessions │
-│ • Reverse Proxy für /api    │                  │ • (Tresor-API fehlt noch)│                            │ • vaults, entries │
+│ • Reverse Proxy für /api    │                  │ • Tresor-API (KAN-39)    │                            │ • vaults, entries │
 └─────────────────────────────┘                  └──────────────────────────┘                            └───────────────────┘
 ```
 
@@ -141,7 +144,7 @@ Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 |---|---|---|
 | **Clientseitige Verschlüsselung der Tresordaten (AES-256-GCM)** | – (Web Crypto im Browser) | ❌ kein Code |
 | **Schlüsselableitung Masterpasswort → KEK (Argon2id-WASM)** | – | ❌ kein Code; CSP erlaubt bereits `'wasm-unsafe-eval'` |
-| Speicherung verschlüsselter Schlüssel/Einträge | `database/schema.sql`, `db/models.py` | 🟡 Tabellen und Constraints vorhanden, kein Code schreibt sie |
+| Speicherung verschlüsselter Schlüssel/Einträge | `database/schema.sql`, `db/models.py`, `api/keys.py`, `api/vaults.py`, `api/entries.py` | ✅ API speichert und liefert nur Chiffretext (Abschnitt 9); Oberfläche noch nicht angebunden |
 | Trennung Login-/Masterpasswort | Schema, `auth.py`-Docstring, UI-Hinweistexte | ✅ Konzept eingehalten; `UserOut` enthält keine Schlüsselfelder |
 | **Login-Passwort-Hashing** (Argon2id, 64 MiB, NFKC-Normalisierung) | `core/security.py` → `hash_password`, `verify_password` | ✅ |
 | Schutz vor Benutzer-Enumeration (Dummy-Hash, einheitliche Fehlermeldung, gleiche Antwortzeit) | `security.py` → `verify_dummy_password`, `auth.py` → `login` | ✅ |
@@ -154,11 +157,11 @@ Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 | **Rate-Limiting** (Login 5/min je IP, Registrierung 3/5 min je IP) | `rate_limit.py`, `auth.py` | ✅ (nur im RAM, ein Worker) |
 | **Brute-Force-Bremse ohne Aussperr-DoS** (je Client-IP + Benutzername, nie je Konto; `locked_until` nur manuell) | `auth.py` → `_failure_key`, `login` | ✅ |
 | Client-IP-Ermittlung hinter Apache (letzter `X-Forwarded-For`-Eintrag; IPv6 → /64) | `auth.py` → `_client_ip`, `_rate_limit_ip` | ✅ |
-| Eingabevalidierung (Strict-Schemas, `extra="forbid"`, Längen, Steuerzeichen, E-Mail) | `schemas/auth.py` | ✅ |
+| Eingabevalidierung (Strict-Schemas, `extra="forbid"`, Längen, Steuerzeichen, E-Mail; Tresor-API: kanonisches base64url, UUIDv4, strikte Zahlentypen) | `schemas/auth.py`, `schemas/vault.py` | ✅ |
 | Fehlerbehandlung ohne Datenleck (422 ohne Eingabewerte, 500 generisch) | `main.py` Exception-Handler | ✅ |
 | Host-Header-Validierung | `main.py` → `TrustedHostMiddleware`, `ALLOWED_HOSTS` | ✅ |
 | Request-Größenlimit (1 MB Backend, 10 MB Apache) | `middleware.py`, `apache.conf` (`LimitRequestBody`) | ✅ |
-| Sicherheitsheader API (`nosniff`, `X-Frame-Options`, `Referrer-Policy`) | `middleware.py` → `SecurityHeadersMiddleware` | ✅ |
+| Sicherheitsheader API (`nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Cache-Control: no-store` unter `/api/`, auch bei Fehlerantworten) | `middleware.py` → `SecurityHeadersMiddleware` (äußerste Middleware), `main.py` (500-Handler) | ✅ |
 | Sicherheitsheader/CSP Webserver (CSP ohne `unsafe-inline`, HSTS bei TLS, COOP/CORP, Permissions-Policy) | `frontend/apache.conf` | ✅ |
 | **TLS 1.2/1.3**, starke Cipher-Suites, Session-Tickets aus, HTTP→HTTPS-Redirect | `apache.conf` (aktiv, sobald Zertifikat in `ssl/` liegt), `compose.yaml` (Mount `./ssl`) | ✅ (ohne Zertifikat läuft nur HTTP) |
 | TRACE deaktiviert, Server-Version verborgen, kein Directory-Listing | `apache.conf` | ✅ |
@@ -225,11 +228,11 @@ daraufhin alle Tresordaten im Speicher.
 `VaultRepository.createEntry` (Implementierung: `demoVaultRepository`, nur Array im RAM). **Kein Netzwerkzugriff, kein
 Browser-Speicher, keine Verschlüsselung.** Neuladen setzt alles zurück.
 
-### 4.6 Eintrag speichern (Zielzustand, noch nicht gebaut)
+### 4.6 Eintrag speichern (Zielzustand; die API existiert seit KAN-39, die Anbindung im Frontend noch nicht)
 
-Formular → `EncryptedVaultRepository.createEntry`: Eintrag als JSON → AES-256-GCM mit dem im RAM gehaltenen Vault Key
-(frische 12-Byte-Nonce) → `POST /api/vault/...` mit `encrypted_data`, `nonce`, `auth_tag` (+ `is_favorite`) → Backend
-prüft Besitzer und Längen und speichert Binärdaten. Beim Laden läuft der Weg umgekehrt im Browser.
+Formular → `EncryptedVaultRepository.createEntry`: Eintrag als JSON (inkl. Favoriten-Status) → neue UUID (`generateUuid`) → AES-256-GCM mit dem im RAM gehaltenen Vault Key
+(frische 12-Byte-Nonce, AAD nach Abschnitt 10) → `POST /api/vaults/{vault_id}/entries` mit `id`, `format_version`, `encrypted_data`, `nonce`, `auth_tag` → Backend
+prüft Besitz, Limits und Längen und speichert Binärdaten. Beim Laden läuft der Weg umgekehrt im Browser (`GET /api/entries`, seitenweise).
 
 ---
 
@@ -295,8 +298,8 @@ automatisch ausgeführt. Vier Tabellen:
 | Tabelle | Zweck | Wichtige Spalten / Constraints |
 |---|---|---|
 | `users` | Konten | `username` (UNIQUE), `email` (UNIQUE), `password_hash` (Argon2id), Schlüsselfelder `master_kdf_salt` (16–32 B), `master_kdf_params` (JSON mit `v`), `encrypted_vault_key` (32 B), `vault_key_nonce` (12 B), `vault_key_tag` (16 B) – alle `NULL` oder alle gesetzt; `account_status`, `locked_until`, `email_verified_at`, `last_login_at` |
-| `vaults` | Tresore je Benutzer | `FK_user_id` (CASCADE), `encrypted_name` + `name_nonce` (12) + `name_tag` (16), optional `encrypted_description` + Nonce/Tag (alle gemeinsam oder alle `NULL`) |
-| `vault_entries` | Einträge je Tresor | `FK_vault_id` (CASCADE), `encrypted_data` (MEDIUMBLOB), `nonce` (12), `auth_tag` (16), unverschlüsselt: `is_favorite`, `sort_order`, `last_accessed_at`, `deleted_at` (Soft Delete) |
+| `vaults` | Tresore je Benutzer | `PK_Vault_ID` `BINARY(16)` (UUIDv4 vom Client), `format_version`, `revision`, `FK_user_id` (CASCADE), `encrypted_name` + `name_nonce` (12) + `name_tag` (16), optional `encrypted_description` + Nonce/Tag (alle gemeinsam oder alle `NULL`) |
+| `vault_entries` | Einträge je Tresor | `PK_VaultEntry_ID` und `FK_vault_id` `BINARY(16)` (CASCADE), `format_version`, `revision`, `encrypted_data` (MEDIUMBLOB), `nonce` (12), `auth_tag` (16); `is_favorite` muss `NULL` bleiben (`CHECK`), `sort_order`, `last_accessed_at`, `deleted_at` sind reserviert und ungenutzt |
 | `sessions` | Serverseitige Sitzungen | `token_hash` (32 B, UNIQUE, SHA-256), `ip_address`, `user_agent`, `created_at`, `expires_at` (> `created_at`), `last_activity`; Indizes auf `FK_user_id`, `last_activity`, `expires_at` |
 
 Alle Längen werden per `CHECK` erzwungen. Die Datei enthält ausführliche Kommentare zum Key-Wrapping.
@@ -315,6 +318,10 @@ Anmeldung (`User`-Modell). Ob der Ausgangsstand einer bestehenden Datenbank sie 
 ableiten. Prüfen mit
 `docker compose exec -T database sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE" -e "SHOW COLUMNS FROM users LIKE '"'"'locked_until'"'"'"'`
 (leere Ausgabe = Spalte fehlt, Migration ergänzen; siehe Abschnitt 8).
+
+#### `database/migrations/002_uuid_ids_revision.sql`
+Änderungsskript für bestehende Datenbanken (KAN-39): UUID-IDs (`BINARY(16)`), `format_version`, `revision`, `CHECK`s. Prüft vorab, dass keine Daten betroffen sind, und bricht sonst ohne Änderung ab; wiederholbar. Ausführlich in Abschnitt 11.
+Test: `database/tests/test_migration_002.sh` (Basisschema: `database/tests/fixtures/schema_001.sql`).
 
 #### `database/privileges.sh`
 Shell-Skript, das beim Initialisieren (nach `01-schema.sql`) dem Anwendungsbenutzer alle Rechte entzieht und nur
@@ -379,7 +386,7 @@ Felder: `cors_origins`, DB (`db_host/port/name/user/password/password_file`), `c
 `session_lifetime_minutes` (480), `session_idle_timeout_minutes` (30), `docs_enabled`, `allowed_hosts`,
 `rate_limit_enabled`, `rate_limit_login_per_minute` (5), `rate_limit_register_per_5_minutes` (3), `max_failed_logins` (5),
 `account_lockout_minutes` (15, Fenster der Fehlversuchsbremse), `max_concurrent_password_hashes` (4),
-`max_request_body_bytes` (1 MiB). Properties: `resolved_db_password` (Datei hat Vorrang, z. B. Docker Secret),
+`max_request_body_bytes` (1 MiB), `max_vaults_per_user` (100), `max_entries_per_user` (10 000), `entries_page_default` (100), `entries_page_max_bytes` (4 MiB). Properties: `resolved_db_password` (Datei hat Vorrang, z. B. Docker Secret),
 `cors_origin_list`, `allowed_host_list`.
 **Imports:** `pydantic_settings`, `pathlib`. **Genutzt von:** `main.py`, `security.py`, `deps.py`, `auth.py`, `session.py`.
 
@@ -396,7 +403,8 @@ Session-Token, Nachricht `pivault-csrf-v1`), `tokens_equal` (`hmac.compare_diges
 - `ContentSizeLimitMiddleware(app, max_bytes)`: prüft `Content-Length` und zählt gestreamte Chunks; Überschreitung →
   sofort 413 (JSON), danach werden weitere Antworten der App verworfen (`guarded_send`), damit FastAPI nicht ein 400 daraus macht.
 - `SecurityHeadersMiddleware`: ergänzt `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-  `Referrer-Policy: same-origin`, falls nicht schon gesetzt.
+  `Referrer-Policy: same-origin` und für alle Pfade unter `/api/` `Cache-Control: no-store`, falls nicht schon gesetzt. Sie ist seit KAN-39 die
+  **äußerste** eigene Middleware (auch 413, Host-Fehler und CORS tragen die Header); den 500-Handler in `main.py` setzt die Header selbst.
 - **Imports:** `json`, Starlette-Typen. **Genutzt von:** `main.py`. (Apache entfernt diese drei Header für `/api`, setzt sie
   selbst und verhindert so Doppelungen.)
 
@@ -463,16 +471,20 @@ Namen in `schema.sql`. **Genutzt von:** `models.py`.
 ORM-Modelle `User`, `Vault`, `VaultEntry`, `Session` (Namenskollision mit `sqlalchemy.orm.Session` wird durch
 `Session as UserSession` bei den Imports vermieden). Spiegeln `schema.sql` einschließlich `CheckConstraint`s;
 Relationen mit `cascade="all, delete-orphan"` und `passive_deletes=True` (ON DELETE CASCADE der DB). Die
-Schlüssel-/Tresorfelder sind abgebildet, aber **kein Code verwendet `Vault`/`VaultEntry` oder die `master_*`-Felder**.
+Schlüssel-/Tresorfelder sind abgebildet; seit KAN-39 nutzen `api/keys.py`, `api/vaults.py` und `api/entries.py` sie. `Vault.id`/`VaultEntry.id`/`vault_id` sind `BINARY(16)` (`bytes`), dazu `format_version` und `revision`.
 **Imports:** `sqlalchemy` (+ MySQL-Dialekt `INTEGER`, `MEDIUMBLOB`), `app.db.base.Base`.
 **Genutzt von:** `deps.py`, `auth.py`.
 
 #### `backend/app/__init__.py`, `api/__init__.py`, `core/__init__.py`, `db/__init__.py`, `schemas/__init__.py`, `tests/__init__.py`
 Leere Paketmarkierungen.
 
-#### `backend/tests/` – Tests (149 Testfälle, echte MariaDB)
+#### Tresor-API (KAN-39)
+`schemas/vault.py` (strenge Eingabe-/Ausgabemodelle, base64url- und UUID-Prüfung, KDF-Grenzen), `api/errors.py` (`ApiError` mit Code, `404`/`409`-Fabriken), `api/vault_common.py` (`begin_user_write`: Benutzersperre, Duplikaterkennung, Zeitformat),
+`api/keys.py`, `api/vaults.py`, `api/entries.py` (Endpunkte, Abschnitt 9). In `main.py` registriert; `ApiError` hat einen eigenen Handler. Tests: `tests/test_key_bundle.py`, `test_vaults_api.py`, `test_entries_api.py`, `test_vault_security.py`, `test_vault_concurrency.py` mit Hilfen in `tests/vault_helpers.py` (Fixtures `user_a`, `user_b`, `user_no_bundle` in `conftest.py`).
 
-Stand der letzten Ausführung: `149 passed`. Die Zahlen in der Spalte „Tests“ sind Testfunktionen im Code; parametrisierte Tests laufen mehrfach, deshalb ist die Summe der Testfälle höher (63+15+14+2 = 94 Funktionen). Ausführung siehe unten.
+#### `backend/tests/` – Tests (453 Testfälle, echte MariaDB)
+
+Stand der letzten Ausführung (Entwicklungsrechner): `453 passed` (149 bestehende + 304 Tresor-API). Die Tabelle nennt nur die bestehenden Dateien (149 Testfälle); die Tresor-API-Dateien stehen im Absatz davor. Die Zahlen in der Spalte „Tests“ sind Testfunktionen im Code; parametrisierte Tests laufen mehrfach, deshalb ist die Summe der Testfälle höher (63+15+14+2 = 94 Funktionen). Ausführung siehe unten.
 
 | Datei | Tests | Inhalt |
 |---|---|---|
@@ -505,7 +517,7 @@ docker run --rm --network host -v "$PWD/backend:/srv:ro" -w /srv \
 docker rm -f pivault-test-db
 ```
 
-Einzelne Tests: `pytest -q tests/test_auth.py` oder `pytest -q -k lockout`. Letzter Lauf auf dem Raspberry Pi 5: `149 passed in 30.37s`.
+Zusätzlich der Migrationstest: `bash database/tests/test_migration_002.sh` (Abschnitt 11). Einzelne Tests: `pytest -q tests/test_auth.py` oder `pytest -q -k lockout`. Letzter Lauf auf dem Raspberry Pi 5: `149 passed in 30.37s`.
 
 ---
 
@@ -703,13 +715,8 @@ Die Architektur ist so angelegt, dass die Oberfläche unverändert bleiben kann.
    Ein neuer Router-Guard kann „Tresor gesperrt“ abbilden.
 5. HTTPS ist Voraussetzung, weil `crypto.subtle` nur in sicheren Kontexten existiert.
 
-**Backend**
-1. `schemas/vault.py` (neu): Binärfelder mit Längenprüfung (Nonce 12, Tag 16).
-2. `api/vault.py` (neu): CRUD für `vaults`/`vault_entries` mit `Depends(get_auth)` (CSRF und Session sind damit automatisch
-   abgesichert); jede Abfrage nach `ctx.user.id` einschränken (Besitzprüfung); Endpunkte zum Speichern/Lesen der
-   `users.master_kdf_*`/`vault_key_*`-Felder (`UserOut` gibt sie bewusst **nicht** aus, `/api/auth/me` liefert sie nicht).
-3. `main.py`: `app.include_router(vault.router, prefix="/api")`.
-4. Die Modelle `Vault`/`VaultEntry` und das Schema existieren bereits; ob das ER-Modell final ist, steht laut `CLAUDE.md` noch aus.
+**Backend** (seit KAN-39 umgesetzt, siehe Abschnitt 9): `schemas/vault.py`, `api/keys.py`, `api/vaults.py`, `api/entries.py`, Registrierung in `main.py`.
+`UserOut` gibt die Schlüsselfelder weiterhin bewusst **nicht** aus; das Schlüsselpaket gibt es nur über `/api/key-bundle`. Ob das ER-Modell final ist, steht laut `CLAUDE.md` noch aus.
 
 ---
 
@@ -717,7 +724,7 @@ Die Architektur ist so angelegt, dass die Oberfläche unverändert bleiben kann.
 
 | # | Punkt | Auswirkung / Empfehlung |
 |---|---|---|
-| 1 | **Keine Verschlüsselung und keine Tresor-API** | Selbst angelegte Einträge werden nicht gespeichert (Abschnitt 7 beschreibt den Weg). Echte Zugangsdaten gehören nicht in die Demo |
+| 1 | **Tresor-API vorhanden, Oberfläche nicht angebunden** | Die Oberfläche nutzt weiter das Demo-Repository (nur RAM); selbst angelegte Einträge werden nicht gespeichert. Es fehlen Masterpasswort-Dialog, Schlüsselverwaltung und ein produktives `VaultRepository`. Echte Zugangsdaten gehören nicht in die Demo |
 | 2 | `README.md` ist veraltet | Sie nennt Registrierung/Anmeldung und HTTPS „nicht umgesetzt“, obwohl beides existiert, und beschreibt das Frontend noch als „Startseite“. Ändern nur auf Auftrag |
 | 3 | `users.locked_until` fehlt in `migrations/001…` | Bei einer Datenbank, die vor dieser Spalte angelegt wurde, würde die Anmeldung mit einem SQL-Fehler scheitern. Mit `SHOW COLUMNS` prüfen (Abschnitt 5.2); falls sie fehlt, eine idempotente Migration (`ADD COLUMN IF NOT EXISTS locked_until DATETIME NULL`) ergänzen |
 | 4 | HTTP ohne TLS | Ohne Zertifikat in `ssl/` läuft nur HTTP; Cookie und Login-Passwort sind im Netz lesbar. Bei HTTPS zwingend `COOKIE_SECURE=true` setzen (Standard `false`) |
@@ -726,6 +733,264 @@ Die Architektur ist so angelegt, dass die Oberfläche unverändert bleiben kann.
 | 7 | Frontend ist im Image eingebacken | Codeänderungen sind erst nach `docker compose up -d --build frontend` sichtbar |
 | 8 | Nur Tests mit echter DB | Die Backend-Tests brauchen eine MariaDB mit der Datenbank `pivault_test` und brechen sonst absichtlich ab. Es gibt noch keine Frontend-Tests |
 | 9 | Prüfsumme schützt nur vor Beschädigung | `backup.sh`/`restore.sh` prüfen Integrität, nicht Authentizität: Wer Backup **und** `.sha256` austauschen kann, wird nicht erkannt |
+| 10 | Migration 002 ist auf dem Raspberry Pi noch nicht ausgeführt | Vorgehen in Abschnitt 11; sie bricht ab, wenn schon Tresordaten oder Schlüsselpakete existieren |
+| 11 | Revision schützt nicht vor Rollback durch den Server | Ein bösartiger Server könnte einen älteren, gültigen Chiffretext zurückspielen (das AAD bindet an den Ort, nicht an den Zeitpunkt); Abschnitt 10 |
+
+---
+
+## 9. REST-API für Schlüsselpaket, Tresore und Einträge (KAN-39)
+
+Stand: Implementierung auf dem Branch `feature/KAN-39-rest-api`. Das Backend speichert und liefert **ausschließlich
+Chiffretext**. Es kennt weder das Masterpasswort noch den entpackten Tresorschlüssel noch unverschlüsselte Einträge.
+Die Oberfläche ist noch **nicht** angebunden (kein Masterpasswort-Dialog, kein produktives `VaultRepository`, das
+Demo-Repository bleibt); die API ist durch Tests abgesichert, aber im Frontend ungenutzt.
+
+### 9.1 Allgemeine Regeln
+
+| Thema | Regel |
+|---|---|
+| Basis | `/api`, JSON (`Content-Type: application/json`), Routen in `api/keys.py`, `api/vaults.py`, `api/entries.py` |
+| Authentifizierung | Session-Cookie `pivault_session` (wie `/api/auth/*`); ohne gültige Session immer `401` |
+| CSRF / Origin | `POST`, `PUT`, `DELETE` verlangen den Header `X-CSRF-Token` (aus `/api/auth/login` bzw. `/api/auth/me`), sonst `403`; ein fremder `Origin` führt ebenfalls zu `403` |
+| Caching | **Jede** Antwort unter `/api/` trägt `Cache-Control: no-store`, auch `401`, `403`, `404`, `409`, `413`, `422` und `500` (`SecurityHeadersMiddleware`, äußerste Middleware, plus der 500-Handler) |
+| IDs | Tresor- und Eintrags-IDs sind **UUIDv4**, vom Client erzeugt, kanonisch: 36 Zeichen, Kleinbuchstaben, Bindestriche, Version `4`, Variante `8/9/a/b`. Nil-UUID, Großbuchstaben, Klammern, Leerzeichen und andere Versionen sind `422`. Die Benutzer-ID bleibt eine Ganzzahl und kommt in der API nicht vor |
+| Binärdaten | **base64url ohne Padding** (RFC 4648 §5), nur Zeichen `A–Z a–z 0–9 - _`, **kanonisch** (die Rückkodierung muss exakt den Eingabetext ergeben; gesetzte Restbits, `=`, `+`, `/`, Leerzeichen und Zeilenumbrüche werden abgelehnt). Die Länge der dekodierten Bytes wird je Feld geprüft |
+| Strenge Typen | Keine stillschweigende Umwandlung: `"1"`, `1.0` oder `true` sind für Zahlen (`format_version`, `revision`, KDF-Parameter) ungültig; `true` zählt nie als `1`; unbekannte und fehlende Felder sind `422` (`extra="forbid"`) |
+| Zeitstempel | `created_at`, `updated_at`: ISO 8601, UTC, Sekundengenauigkeit, Suffix `Z`. Die Container laufen mit `TZ: UTC` (in `compose.yaml` festgelegt), weil `DATETIME` keine Zeitzone speichert |
+| Größen | `encrypted_name` 1–1024 B, `encrypted_description` 1–4096 B, `encrypted_data` 1–262144 B (256 KiB, wie `MAX_PLAINTEXT_BYTES` im Frontend; der GCM-Chiffretext ist so lang wie der Klartext), Nonce 12 B, Tag 16 B, Request insgesamt höchstens 1 MiB (`413`; Apache begrenzt auf 10 MB) |
+| Limits je Benutzer | 100 Tresore, 10 000 Einträge (alle Tresore zusammen). Konfigurierbar mit `MAX_VAULTS_PER_USER` / `MAX_ENTRIES_PER_USER` (`.env`, `compose.yaml`). Überschreitung: `409 limit_reached` |
+
+**Fehlerformat.** Fachliche Fehler: `{"detail": "<allgemeine Meldung>", "code": "<code>"}`. Validierungsfehler (`422`):
+`{"detail": [{"field": "<Feld>", "message": "<feste Meldung>"}]}`. Meldungen enthalten **nie** übermittelte Werte; bei
+unbekannten Feldern wird auch der vom Client gewählte Feldname nicht zurückgegeben.
+
+| Status | `code` | Bedeutung |
+|---|---|---|
+| 401 | – | nicht angemeldet / Session abgelaufen |
+| 403 | – | CSRF-Token fehlt oder falsch, Origin nicht erlaubt |
+| 404 | `not_found` | gibt es nicht **oder** gehört einem anderen Benutzer (nicht unterscheidbar) |
+| 409 | `id_conflict` | ID bereits vergeben (ohne Hinweis, ob beim selben oder einem fremden Benutzer) |
+| 409 | `revision_conflict` | erwartete Revision ist veraltet |
+| 409 | `limit_reached` | Höchstzahl Tresore/Einträge erreicht |
+| 409 | `no_key_bundle` | Tresore/Einträge nur mit eingerichtetem Schlüsselpaket |
+| 409 | `key_bundle_exists` | Schlüsselpaket existiert schon (wird nie überschrieben) |
+| 413 | – | Request größer als 1 MiB |
+| 422 | – | ungültige Eingabe (Pfad, Query, Body) |
+| 500 | – | generischer Serverfehler (`{"detail": "Interner Serverfehler."}`), Details nur im Serverlog |
+
+### 9.2 Endpunkte
+
+| Methode und Pfad | Zweck | Erfolg | Fehler |
+|---|---|---|---|
+| `GET /api/key-bundle` | eigenes Schlüsselpaket lesen | 200 | 404 (noch nicht eingerichtet) |
+| `POST /api/key-bundle` | Schlüsselpaket **einmalig** anlegen | 201 | 409 `key_bundle_exists`, 422 |
+| `POST /api/vaults` | Tresor anlegen | 201 | 409 (`no_key_bundle`, `limit_reached`, `id_conflict`), 422 |
+| `GET /api/vaults` | eigene Tresore (höchstens 100, Reihenfolge `created_at`, `id`) | 200 | – |
+| `GET /api/vaults/{id}` | ein Tresor | 200 | 404 |
+| `PUT /api/vaults/{id}` | Tresor ersetzen (mit `revision`) | 200 | 404, 409 `revision_conflict`, 422 |
+| `DELETE /api/vaults/{id}?revision=N` | Tresor **samt Einträgen** löschen | 204 | 404, 409 `revision_conflict`, 422 |
+| `POST /api/vaults/{vault_id}/entries` | Eintrag anlegen | 201 | 404, 409 (`no_key_bundle`, `limit_reached`, `id_conflict`), 422 |
+| `GET /api/vaults/{vault_id}/entries` | Einträge eines Tresors (seitenweise) | 200 | 404, 422 |
+| `GET /api/entries[?vault_id=…]` | alle eigenen Einträge, optional eines Tresors (seitenweise) | 200 | 404 (fremder `vault_id`), 422 |
+| `GET /api/entries/{id}` | ein Eintrag | 200 | 404 |
+| `PUT /api/entries/{id}` | Eintrag ersetzen und/oder in anderen Tresor verschieben | 200 | 404, 409 `revision_conflict`, 422 |
+| `DELETE /api/entries/{id}?revision=N` | Eintrag löschen (hart, kein Papierkorb) | 204 | 404, 409 `revision_conflict`, 422 |
+
+**Schlüsselpaket** (`POST` Body und `GET` Antwort, alle Felder Pflicht):
+
+```json
+{
+  "kdf_salt": "<base64url, 16–32 Byte>",
+  "kdf_params": {"v": 1, "alg": "argon2id", "m": 32768, "t": 3, "p": 1, "len": 32},
+  "encrypted_vault_key": "<base64url, genau 32 Byte>",
+  "vault_key_nonce": "<base64url, genau 12 Byte>",
+  "vault_key_tag": "<base64url, genau 16 Byte>"
+}
+```
+
+`kdf_params` wird streng geprüft (nur echte Ganzzahlen, genau diese sechs Schlüssel, Grenzen wie `kdfParams.ts`):
+`v = 1`, `alg = "argon2id"`, `m` 19456–262144 (KiB), `t` 2–6, `p` 1–4, `len = 32`. Gespeichert wird die geprüfte,
+neu serialisierte Fassung. Das Anlegen ist **atomar** (`UPDATE users … WHERE PK_User_ID = ? AND master_kdf_salt IS NULL`):
+bei gleichzeitigen Anfragen gewinnt genau eine, die anderen erhalten `409`. Ein bestehendes Paket wird nie überschrieben
+(Masterpasswort ändern ist ein späteres Feature).
+
+**Tresor** (`POST` Body; `PUT` ohne `id`, dafür mit `revision`; Antwort = alle Felder plus `revision`, `created_at`, `updated_at`):
+
+```json
+{
+  "id": "<UUIDv4>", "format_version": 1,
+  "encrypted_name": "<base64url, 1–1024 B>", "name_nonce": "<12 B>", "name_tag": "<16 B>",
+  "encrypted_description": "<1–4096 B oder weglassen/null>", "description_nonce": "<12 B oder null>", "description_tag": "<16 B oder null>"
+}
+```
+
+Die drei Beschreibungsfelder gehören zusammen (alle oder keine, sonst `422`). `format_version` gilt für Name **und**
+Beschreibung. Ein `PUT` ersetzt den Tresor vollständig (fehlende Beschreibung = entfernt).
+
+**Eintrag** (`POST` Body; die Tresor-ID steht im Pfad; Antwort enthält zusätzlich `vault_id`, `revision`, `created_at`, `updated_at`):
+
+```json
+{"id": "<UUIDv4>", "format_version": 1, "encrypted_data": "<base64url, 1–262144 B>", "nonce": "<12 B>", "auth_tag": "<16 B>"}
+```
+
+`PUT` hat zusätzlich `vault_id` (Zieltresor) und `revision`, aber kein `id`. Es gibt **kein** Klartextfeld für Favoriten:
+Der Favoriten-Status gehört in den verschlüsselten Block, ein Feld `is_favorite` wird als unbekannt abgelehnt, und die
+Datenbank erzwingt `is_favorite IS NULL` per `CHECK`.
+
+**Eintragslisten und Paginierung** (`GET /api/entries`, `GET /api/vaults/{id}/entries`):
+
+- Antwort: `{"items": [<Eintrag>, …], "next_cursor": "<UUID>" | null}`.
+- Reihenfolge: **aufsteigend nach Eintrags-ID** (die 16 Bytes; bei kanonischer Kleinschreibung identisch zur Textreihenfolge). Sie ist stabil und unabhängig von Änderungen.
+- `?limit=` 1–200 (Standard 100), `?after=<UUID>`: liefert Einträge mit ID **größer** als `after`. `next_cursor` ist die ID des letzten gelieferten
+  Eintrags; er fehlt (`null`) bei der letzten Seite. Der nächste Aufruf nutzt ihn als `after`. Ein `after` darf eine gelöschte oder unbekannte ID sein.
+- **Byte-Budget:** Eine Seite enthält höchstens 4 MiB Chiffretext (Einstellung `entries_page_max_bytes`), aber **immer mindestens einen** Eintrag. Seiten können
+  daher kürzer als `limit` sein; maßgeblich ist allein `next_cursor`.
+- Ungültige Werte (`limit=0`, `201`, Text, `after` keine kanonische UUID) sind `422`. Wird zwischen zwei Aufrufen etwas geändert, gilt: Unveränderte Einträge werden nie doppelt oder gar nicht geliefert; neu angelegte, gelöschte oder verschobene können in einem laufenden Durchlauf fehlen oder dazukommen.
+- Tresorliste: nicht seitenweise (höchstens 100).
+
+### 9.3 Revision (optimistische Sperre)
+
+Tresore und Einträge starten bei `revision = 1`. Jede erfolgreiche Änderung erhöht sie um 1.
+`PUT` und `DELETE` nennen die **erwartete** Revision (`PUT`: im Body, `DELETE`: Query `?revision=N`, nur kanonische positive
+Ganzzahl bis 4 294 967 295). Die Änderung ist ein einziges `UPDATE/DELETE … WHERE id = ? AND <Besitz> AND revision = ?`;
+trifft sie keine Zeile, entscheidet eine Folgeabfrage zwischen `404` (gibt es nicht oder fremd) und `409 revision_conflict`
+(eigen, aber veraltet). Fremde Ressourcen liefern auch bei falscher Revision `404`, nie `409`. Das Ändern oder Löschen von Einträgen
+erhöht die Revision des Tresors **nicht**. Der Client holt nach `409` den aktuellen Stand per `GET` und entscheidet selbst.
+
+### 9.4 Besitz, Verschieben, Löschen
+
+- Ein Tresor gehört `vaults.FK_user_id`; ein Eintrag gehört dem Benutzer seines Tresors. Jede Abfrage und jede Änderung ist darauf eingeschränkt.
+- **Verschieben** (`PUT /api/entries/{id}` mit anderer `vault_id`): geprüft werden **Quelle** (Eintrag liegt in einem Tresor des Benutzers) **und Ziel**
+  (Zieltresor gehört dem Benutzer); sonst `404`, und nichts wird geändert. Weil die Tresor-ID Teil des AAD ist (Abschnitt 10), muss der Client den Eintrag **neu verschlüsseln**.
+- **Tresor löschen** löscht seine Einträge über den Fremdschlüssel `ON DELETE CASCADE` (kontrolliert, in einer Transaktion), nie Daten anderer Benutzer.
+  Einen Papierkorb gibt es nicht (`deleted_at` bleibt ungenutzt).
+
+### 9.5 Gleichzeitige Anfragen
+
+Jede schreibende Anfrage sperrt zuerst die Benutzerzeile (`SELECT … FROM users WHERE PK_User_ID = ? FOR UPDATE`, `vault_common.begin_user_write`).
+Dadurch laufen alle Änderungen **eines** Benutzers nacheinander (Sperrreihenfolge immer Benutzer → Tresor → Eintrag, keine gegenläufigen Sperren);
+verschiedene Benutzer blockieren sich nicht. Die Transaktion beginnt dafür neu (`commit` nach der Authentifizierung), und gezählt wird erst **nach** der Sperre, weil ein früher
+Lese-Schnappschuss (REPEATABLE READ) sonst bereits festgeschriebene Änderungen übersehen könnte. Daraus folgt: Die Limits halten auch bei gleichzeitigen Anfragen, doppelte IDs
+liefern genau einmal `201`, und das Antwortobjekt wird noch **vor** dem `commit` gelesen (sonst könnte ein paralleles Löschen die Zeile dazwischen entfernen). Zusätzlich sind alle Änderungen selbst atomar
+(Revision in der `WHERE`-Bedingung) und hängen nicht allein an der Sperre. Belegt durch `tests/test_vault_concurrency.py` (ohne Benutzersperre scheitern dort 13 Tests).
+
+### 9.6 Weitere Sicherheitsentscheidungen
+
+- Kein Tresor und kein Eintrag ohne eingerichtetes Schlüsselpaket (`409 no_key_bundle`).
+- UUID-Kollisionen verraten keinen Besitzer: Die Antwort ist für eigene und fremde IDs byte-identisch.
+- Keine Nutzdaten in Logs oder Fehlermeldungen: SQLAlchemy läuft mit `hide_parameters=True`, Validierungsfehler enthalten keine Werte, der 500-Handler liefert nur eine feste Meldung.
+  (Das Access-Log des Servers enthält naturgemäß die Pfade mit den zufälligen IDs, aber keine Inhalte.)
+- Der Datenbankbenutzer hat weiterhin nur `SELECT/INSERT/UPDATE/DELETE`; Migrationen laufen als `root`.
+
+### 9.7 Datenmodell (nach Migration 002)
+
+| Tabelle | Neu / geändert |
+|---|---|
+| `vaults` | `PK_Vault_ID BINARY(16)` (UUIDv4, kein `AUTO_INCREMENT`), `format_version TINYINT UNSIGNED NOT NULL DEFAULT 1`, `revision INT UNSIGNED NOT NULL DEFAULT 1`; neue `CHECK`s `ck_vaults_format_version`, `ck_vaults_revision` (jeweils `>= 1`) |
+| `vault_entries` | `PK_VaultEntry_ID BINARY(16)`, `FK_vault_id BINARY(16)`, `format_version`, `revision` (wie oben); `CHECK`s `ck_vault_entries_format_version`, `ck_vault_entries_revision`, `ck_vault_entries_favorite_unused` (`is_favorite IS NULL`); FK `fk_vault_entries_FK_vault_id_vaults … ON DELETE CASCADE` und Index `ix_vault_entries_FK_vault_id` unverändert |
+| `users` | unverändert (die fünf Schlüsselfelder werden nun von `/api/key-bundle` beschrieben) |
+
+`format_version` gehört zum Chiffretext und ist Teil des AAD. Das Schlüsselpaket trägt seine Version in `kdf_params.v`.
+Die Spalten `is_favorite`, `sort_order`, `last_accessed_at`, `deleted_at` existieren weiter, werden aber nicht verwendet.
+
+---
+
+## 10. AAD-Format der clientseitigen Verschlüsselung (Version 1, seit KAN-39)
+
+Jede AES-256-GCM-Verschlüsselung bindet den Chiffretext über das **AAD** (Additional Authenticated Data) an seinen Platz. Das AAD wird nicht gespeichert, sondern bei
+Ver- und Entschlüsselung aus dem Kontext neu berechnet (`frontend/src/crypto/format.ts`, `buildAad`). Der GCM-Tag deckt es ab: Wer Version, Zweck oder IDs ändert
+oder einen Chiffretext an eine andere Stelle kopiert (anderer Benutzer, Tresor, Eintrag, anderer Zweck), erzeugt einen Entschlüsselungsfehler.
+
+**Aufbau, genau 42 Byte, feste Felder, keine Texte:**
+
+| Byte | Länge | Feld | Inhalt |
+|---|---|---|---|
+| 0–3 | 4 | Magic | `50 56 4C 54` („PVLT“) |
+| 4 | 1 | Formatversion | `01` |
+| 5 | 1 | Zweck | `01` Tresorschlüssel, `02` Tresorname, `03` Tresorbeschreibung, `04` Eintrag |
+| 6–9 | 4 | `userId` | unsigned 32 Bit, **Big Endian**, 1 … 2³²−1 |
+| 10–25 | 16 | `vaultId` | die 16 Rohbytes der UUID in **Textreihenfolge von links nach rechts** (Bindestriche entfallen); **16 × `00`**, wenn der Zweck keine Tresor-ID hat |
+| 26–41 | 16 | `entryId` | wie `vaultId`; **16 × `00`**, wenn der Zweck keine Eintrags-ID hat |
+
+| Zweck | `userId` | `vaultId` | `entryId` | verschlüsselt wird |
+|---|---|---|---|---|
+| 1 `vault-key` | Pflicht | verboten (Nullbytes) | verboten (Nullbytes) | der Tresorschlüssel (Key-Wrapping, `keyWrap.ts`) |
+| 2 `vault-name` | Pflicht | Pflicht | verboten | Tresorname |
+| 3 `vault-description` | Pflicht | Pflicht | verboten | Tresorbeschreibung |
+| 4 `entry` | Pflicht | Pflicht | Pflicht | Eintrag (JSON) |
+
+Eine fehlende Pflicht-ID, eine überzählige ID, ein unbekannter Zweck, eine nicht unterstützte Version oder eine ID, die keine kanonische UUIDv4 ist
+(Großbuchstaben, ohne Bindestriche, falsche Version/Variante, **Nil-UUID**, Zahl), führt zu `CryptoFormatError`. Die Nil-UUID ist verboten, damit „keine ID“ (Nullbytes) und „ID“ nie verwechselt werden.
+
+**Beispiel** (Zweck `entry`, Benutzer 1, Tresor `11111111-1111-4111-8111-111111111111`, Eintrag `22222222-2222-4222-8222-222222222222`):
+
+```
+50564c54 01 04 00000001 11111111111141118111111111111111 22222222222242228222222222222222
+```
+
+**Feste Referenzvektoren** (`frontend/src/crypto/__tests__/vectors.test.ts`, `format.test.ts`): AAD-Bytes aus einer **unabhängigen** Python-Berechnung (`struct`, `uuid`), Chiffretext und Tag aus
+OpenSSL/Node (`aes-256-gcm`) mit Schlüsselbytes `00…1f`, Nonce `a0…ab`, Klartext `PiVault-KAT: Passwort ✓`. Abgedeckt sind alle vier Zwecke sowie ungleichmäßige Bytes
+(Benutzer `0xdeadbeef`, Tresor `01234567-89ab-4cde-8f01-23456789abcd`, Eintrag `fedcba98-7654-4321-a0b1-c2d3e4f5a6b7`), damit Bytereihenfolge und Endianness festgelegt sind.
+
+**Regeln für den Client**
+
+1. Tresor- und Eintrags-ID mit `generateUuid()` (`crypto/uuid.ts`, `crypto.getRandomValues`, Version-/Variantenbits gesetzt) **vor** dem Verschlüsseln erzeugen; dieselbe ID geht ins AAD und in den API-Body.
+2. Für **jede** Verschlüsselung eine frische 12-Byte-Zufalls-Nonce (nie wiederverwenden); das erledigt `encrypt()`.
+3. Zuordnung Block → API: `EncryptedBlob {version, nonce, ciphertext, tag}` → `format_version`, `nonce`/`name_nonce`/`description_nonce`/`vault_key_nonce`, `encrypted_data`/`encrypted_name`/`encrypted_description`/`encrypted_vault_key`, `auth_tag`/`name_tag`/`description_tag`/`vault_key_tag`, jeweils base64url ohne Padding.
+4. **Verschieben** eines Eintrags in einen anderen Tresor: neu verschlüsseln (neue Nonce, neues AAD mit der Ziel-Tresor-ID), sonst scheitert die Entschlüsselung.
+5. Das AAD schützt nicht vor **Löschen** oder dem Zurückspielen eines **älteren Stands** desselben Eintrags (Rollback); die Revision der API ist dafür kein kryptografischer Schutz.
+
+**Änderung gegenüber der ersten Fassung (KAN-44).** Das alte AAD hatte 18 Byte (`PVLT`, Version, Zweck, dann `userId`, `vaultId`, `entryId` als je 4 Byte). Mit KAN-39 sind Tresor- und Eintrags-ID UUIDs (je 16 Byte); die Benutzer-ID
+bleibt 4 Byte. Die Formatversion bleibt **1**, weil nachweislich keine Daten im alten Format existieren: Kein Code hat je ein Schlüsselpaket, einen Tresor oder einen Eintrag gespeichert
+(die Tresor-API gab es nicht, das Frontend nutzt das Demo-Repository im RAM); die Entwicklungsdatenbank hat 0 Tresore, 0 Einträge und keine Schlüsselpakete; und die Migration 002 **bricht ab**,
+falls doch Tresore, Einträge oder ein Schlüsselpaket vorhanden sind (Abschnitt 11). Das alte Format wird nirgends mehr gelesen. Alle Tests und Referenzvektoren wurden auf das neue AAD umgestellt.
+
+---
+
+## 11. Migration 002 – UUID-IDs, Formatversion, Revision
+
+Datei: `database/migrations/002_uuid_ids_revision.sql`; Zielzustand: `database/schema.sql` (frische Installationen brauchen die Migration nicht).
+Bringt eine Datenbank im Stand von Schema/Migration 001 auf den Stand von Abschnitt 9.7.
+
+**Sicherheitsprüfung vor jeder Änderung** (ein Block, alles oder nichts, auch mit `mariadb --force`): Das Skript bricht mit einer Fehlermeldung ab, **bevor** eine Änderung passiert, wenn
+`vaults` oder `vault_entries` Zeilen enthalten oder irgendein Benutzer ein Schlüsselpaket hat (`users.master_kdf_salt IS NOT NULL`). Grund: Die ID-Typen ändern sich (alte Zeilen ließen sich nicht verlustfrei umwandeln), und deren Chiffretext
+wäre an das alte AAD gebunden. Ist die Datenbank schon vollständig migriert, meldet das Skript „bereits vollständig migriert“ und ändert nichts (auch nicht bei vorhandenen Daten).
+
+**Reihenfolge der Änderungen:** Fremdschlüssel von `vault_entries` lösen → `vaults.PK_Vault_ID` auf `BINARY(16)` → Spalten `format_version`, `revision` (an derselben Stelle wie im frischen Schema) und ihre `CHECK`s →
+`vault_entries.PK_VaultEntry_ID`/`FK_vault_id` auf `BINARY(16)`, Spalten und `CHECK`s (inkl. `is_favorite IS NULL`) → Fremdschlüssel mit `ON DELETE CASCADE` neu anlegen. Die bestehenden Indizes, `CHECK`s und Fremdschlüssel wurden geprüft; nur die ID-Spalten und der FK ändern sich.
+
+**DDL ist in MariaDB nicht transaktional.** Bricht der Server mitten in den `ALTER`-Anweisungen ab, bleibt ein Zwischenzustand. Das Skript ist deshalb **wiederholbar** (`IF [NOT] EXISTS`, `MODIFY` ist idempotent): erneut ausführen, dann wird es vollständig abgeschlossen
+(die Prüfung läuft dabei erneut). Ein „Zurück“-Skript gibt es nicht; Rückweg = Backup einspielen (`scripts/restore.sh`).
+
+**Test:** `database/tests/test_migration_002.sh` (48 Prüfungen, nur gegen einen Wegwerf-Container, eigene Datenbanken mit Präfix `mig_`): baut eine Datenbank aus dem eingefrorenen Schema 001 (`database/tests/fixtures/schema_001.sql`) und migriert sie, baut eine zweite aus `schema.sql` und
+**vergleicht** beide über `information_schema` (Spalten inkl. Reihenfolge, Typen, Defaults, Indizes, Constraints, Fremdschlüssel inkl. Regeln, `CHECK`-Klauseln, Engine/Collation); prüft den Abbruch (Tresor, Eintrag, Schlüsselpaket vorhanden: Exit-Code ≠ 0, Meldung, Schema und Zeilenzahlen unverändert, auch mit `--force`),
+die Wiederholung (bereits migriert, auch mit Daten), die Fortsetzung nach einem Abbruch hinter **jeder** der 8 DDL-Anweisungen und das Verhalten des Zielschemas (Standardwerte, `CHECK`s, Fremdschlüssel, Kaskaden).
+
+```bash
+docker run -d --name pivault-test-db -p 127.0.0.1:33306:3306 -e MARIADB_DATABASE=pivault_test -e MARIADB_USER=pivault_test \
+  -e MARIADB_PASSWORD=testpass -e MARIADB_ROOT_PASSWORD=rootpass \
+  -v "$PWD/database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" mariadb:11.4
+bash database/tests/test_migration_002.sh pivault-test-db rootpass
+docker rm -f pivault-test-db
+```
+
+**Ausführung auf einer bestehenden Datenbank (Entwicklungsrechner oder später Raspberry Pi)** – auf dem Raspberry Pi **erst nach Freigabe** und nach einem erfolgreichen Test auf dem Entwicklungsrechner:
+
+```bash
+# 1. Backend stoppen (keine parallelen Schreibzugriffe) und Backup anlegen
+docker compose stop backend
+bash scripts/backup.sh
+# 2. Zustand prüfen: beide Zahlen müssen 0 sein (sonst bricht das Skript ohnehin ab)
+docker compose exec -T database sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE" -e "SELECT (SELECT COUNT(*) FROM vaults), (SELECT COUNT(*) FROM vault_entries), (SELECT COUNT(*) FROM users WHERE master_kdf_salt IS NOT NULL)"'
+# 3. Migration (als root)
+docker compose exec -T database sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE"' < database/migrations/002_uuid_ids_revision.sql
+# 4. Ergebnis prüfen (erwartet: binary(16), format_version, revision) und neues Backend starten
+docker compose exec -T database sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE" -e "SHOW CREATE TABLE vaults\G"'
+docker compose up --build -d
+```
+
+Die Reihenfolge Migration → neues Backend ist wichtig: Das neue Backend erwartet das neue Schema. Das alte Backend greift nie auf `vaults`/`vault_entries` zu und läuft mit beiden Ständen.
+Bei einer Fehlermeldung des Skripts: nichts ändern, Ursache lesen (Meldung nennt den Grund), bei Teilzustand das Skript einfach erneut ausführen.
 
 ---
 

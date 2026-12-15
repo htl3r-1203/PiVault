@@ -50,6 +50,8 @@ services:
     expose:
       - "8000"
     environment:
+      # Zeitstempel (DATETIME ohne Zeitzone) sind UTC: Zeitzone ausdrücklich festlegen, nicht dem Standard überlassen
+      TZ: UTC
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1,backend,frontend,pivault}
       DOCS_ENABLED: ${DOCS_ENABLED:-false}
@@ -64,6 +66,9 @@ services:
       SESSION_LIFETIME_MINUTES: ${SESSION_LIFETIME_MINUTES:-480}
       SESSION_IDLE_TIMEOUT_MINUTES: ${SESSION_IDLE_TIMEOUT_MINUTES:-30}
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      # Höchstzahl je Benutzer (Tresor-API)
+      MAX_VAULTS_PER_USER: ${MAX_VAULTS_PER_USER:-100}
+      MAX_ENTRIES_PER_USER: ${MAX_ENTRIES_PER_USER:-10000}
     depends_on:
       database:
         condition: service_healthy
@@ -94,6 +99,7 @@ services:
   database:
     image: mariadb:11.4
     environment:
+      TZ: UTC
       MARIADB_DATABASE: ${MARIADB_DATABASE:?in .env setzen}
       MARIADB_USER: ${MARIADB_USER:?in .env setzen}
       MARIADB_PASSWORD: ${MARIADB_PASSWORD:-}

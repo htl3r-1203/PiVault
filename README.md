@@ -7,7 +7,7 @@ Zugangsdaten werden häufig in Browsern oder bei Cloud-Anbietern gespeichert, au
 
 PiVault soll nach dem Zero-Knowledge-Prinzip arbeiten: Passwörter werden bereits im Browser verschlüsselt, bevor sie an den Server gesendet werden. Der Server speichert ausschließlich verschlüsselte Daten und kann sie nicht lesen.
 
-Die Verschlüsselung ist **noch nicht implementiert**. Aktuell existiert die technische Grundlage, die Anwendungsfunktionen folgen in den nächsten Entwicklungsphasen.
+**Aktueller Stand in einem Satz:** Registrierung, Anmeldung, die REST-API für Tresore und Einträge sowie die clientseitigen Krypto-Bausteine sind implementiert, **die REST-API ist aber noch nicht mit einer produktiven clientseitigen Passwortverwaltung verbunden**. Die Tresor-Oberfläche arbeitet weiterhin mit Demo-Daten im Arbeitsspeicher; es werden keine Einträge gespeichert und nichts verschlüsselt.
 
 ## Technologien
 
@@ -24,13 +24,21 @@ Apache liefert das Frontend aus und leitet Anfragen unter `/api` an das Backend 
 
 ## Funktionen
 
-Geplante Funktionen, die noch nicht umgesetzt sind:
+Umgesetzt:
 
-- Benutzerregistrierung und Anmeldung
-- Passwortverwaltung
-- Verschlüsselte Tresore
-- Passwortgenerator
-- Suchfunktion
+- Benutzerregistrierung und Anmeldung (Sessions, CSRF-Schutz, Rate-Limits)
+- Passwortgenerator (im Eintragsformular, direkt im Browser erzeugt)
+- REST-API für Schlüsselpaket, Tresore und Einträge (`/api/key-bundle`, `/api/vaults`, `/api/entries`); sie speichert und liefert nur Chiffretext. Der Vertrag steht in `DOKUMENTATION.md` (Abschnitt 9)
+- Clientseitige Krypto-Bausteine in `frontend/src/crypto/` (AES-256-GCM, Argon2id, Key-Wrapping, AAD-Format in Abschnitt 10 der Dokumentation), durch Tests abgesichert, aber noch nicht an die Oberfläche angebunden
+
+Nur als Demo (Beispieldaten im Arbeitsspeicher, nichts wird gespeichert oder verschlüsselt):
+
+- Passwortverwaltung, Tresore, Favoriten und Suche in der Weboberfläche
+
+Noch nicht umgesetzt:
+
+- Masterpasswort-Oberfläche und Schlüsselverwaltung im Browser
+- Anbindung der Oberfläche an die REST-API (produktives `VaultRepository`)
 - Benutzerverwaltung
 
 ## Installation und Start
@@ -53,7 +61,7 @@ Die Datenbanktabellen werden beim ersten Start der Datenbank automatisch aus `da
 
 ### Bestehende Datenbank aktualisieren
 
-`schema.sql` wird nur bei einem leeren Volume ausgeführt. Eine bereits vorhandene Datenbank wird mit den Skripten in `database/migrations/` in der Reihenfolge ihrer Nummern aktualisiert. Die Skripte löschen keine Tabellen und sind wiederholbar. Vorgehen:
+`schema.sql` wird nur bei einem leeren Volume ausgeführt. Eine bereits vorhandene Datenbank wird mit den Skripten in `database/migrations/` in der Reihenfolge ihrer Nummern aktualisiert. Die Skripte löschen keine Tabellen und sind wiederholbar. Migration `002` (UUID-IDs, Formatversion, Revision für Tresore und Einträge) bricht ohne jede Änderung ab, falls `vaults`/`vault_entries` Daten oder ein Benutzer ein Schlüsselpaket enthält. Vorgehen:
 
 1. Backup anlegen:
 
@@ -61,7 +69,7 @@ Die Datenbanktabellen werden beim ersten Start der Datenbank automatisch aus `da
    docker compose exec -T database sh -c 'mariadb-dump -u root -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE"' > backup_vor_migration.sql
    ```
 
-2. Änderungsskript ausführen (hier `001`):
+2. Backend stoppen (`docker compose stop backend`) und die Änderungsskripte als `root` der Reihe nach ausführen, die der Datenbank noch fehlen (hier `001`; danach ebenso `002_uuid_ids_revision.sql`, Einzelheiten und Prüfschritte in `DOKUMENTATION.md`, Abschnitt 11):
 
    ```bash
    docker compose exec -T database sh -c 'mariadb -u root -p"$MARIADB_ROOT_PASSWORD" "$MARIADB_DATABASE"' < database/migrations/001_auth_keys_sessions.sql
@@ -77,7 +85,7 @@ Die Datenbanktabellen werden beim ersten Start der Datenbank automatisch aus `da
 
 Die Migration muss immer **vor** dem Start des neuen Backends laufen.
 
-Die Weboberfläche ist anschließend unter `http://localhost:8080` erreichbar, der Health-Endpunkt der API unter `http://localhost:8080/api/health`. Die API-Dokumentation von FastAPI liegt unter `http://localhost:8080/api/docs`.
+Die Weboberfläche ist anschließend unter `http://localhost:<WEB_PORT>` erreichbar (Standard `8080`), der Health-Endpunkt der API unter `/api/health`. Die FastAPI-Dokumentation unter `/api/docs` gibt es nur mit `DOCS_ENABLED=true`.
 
 ### Konfiguration
 
@@ -85,7 +93,9 @@ Die Konfiguration erfolgt über die Datei `.env`:
 
 | Variable | Bedeutung | Standard |
 |---|---|---|
-| `WEB_PORT` | Port, unter dem Apache erreichbar ist | `8080` |
+| `WEB_PORT` | HTTP-Port, unter dem Apache erreichbar ist | `8080` |
+| `WEB_SSL_PORT` | HTTPS-Port am Host (nur aktiv mit Zertifikat in `ssl/`); bei Portkonflikten ändern | `8443` |
+| `MAX_VAULTS_PER_USER` / `MAX_ENTRIES_PER_USER` | Höchstzahl Tresore / Einträge je Benutzer | `100` / `10000` |
 | `MARIADB_DATABASE` | Name der Datenbank | `pivault` |
 | `MARIADB_USER` | Datenbankbenutzer | `pivault` |
 | `MARIADB_PASSWORD` | Passwort des Datenbankbenutzers | muss gesetzt werden |
@@ -105,26 +115,30 @@ Mit `docker compose down -v` wird das Datenbank-Volume gelöscht und damit alle 
 
 ## Sicherheit
 
-Geplant sind:
+Umgesetzt:
 
-- Clientseitige Verschlüsselung der Tresorinhalte mit AES-256-GCM im Browser
-- Das Master-Passwort wird nicht an den Server übertragen
-- Speicherung der Benutzerpasswörter als Argon2id-Hash
-- HTTPS über Port 443 für den produktiven Betrieb
+- Login-Passwörter werden als Argon2id-Hash gespeichert; Sessions mit zufälligem Token (in der Datenbank nur als Hash), HttpOnly-Cookie, CSRF-Schutz, Rate-Limits
+- Die REST-API für Tresore und Einträge nimmt nur Chiffretext an (strenge Validierung, Besitzprüfung, `Cache-Control: no-store`)
+- HTTPS mit TLS 1.2/1.3, sobald ein Zertifikat in `ssl/` liegt (dann `COOKIE_SECURE=true` setzen)
 
-Aktuell **nicht** umgesetzt sind Verschlüsselung, Anmeldung und HTTPS. PiVault läuft derzeit ausschließlich über HTTP und sollte in dieser Form nicht produktiv eingesetzt oder mit echten Zugangsdaten verwendet werden.
+Geplant bzw. noch nicht mit der Oberfläche verbunden:
+
+- Clientseitige Verschlüsselung der Tresorinhalte im Browser (die Bausteine existieren, die Anbindung fehlt)
+- Das Master-Passwort wird nie an den Server übertragen (Masterpasswort-Oberfläche fehlt noch)
+
+PiVault darf deshalb **noch nicht** mit echten Zugangsdaten verwendet werden: Die Tresor-Oberfläche speichert nichts, und ohne Zertifikat läuft die Anwendung nur über HTTP.
 
 ## Projektstatus
 
 Bereits vorhanden:
 
 - Docker-Infrastruktur mit drei Containern (Apache, FastAPI, MariaDB)
-- Grundgerüst für Frontend (Vue 3 mit Startseite) und Backend (FastAPI mit Health-Endpunkt)
-- MariaDB-Datenbank mit den vier Tabellen `users`, `vaults`, `vault_entries` und `sessions`, definiert in `database/schema.sql` (inklusive Feldern für die clientseitige Schlüsselverwaltung und für Sessions mit gehashtem Token)
+- Frontend mit Startseite, Registrierung, Anmeldung, Demo-Tresor-Oberfläche und Passwortgenerator; Backend mit Authentifizierung und der REST-API für Schlüsselpaket, Tresore und Einträge
+- MariaDB-Datenbank mit den vier Tabellen `users`, `vaults`, `vault_entries` und `sessions`, definiert in `database/schema.sql`
+- Clientseitige Krypto-Bausteine mit Referenzvektoren und Tests
 
 Folgt später:
 
-- Benutzerregistrierung und Anmeldung
-- Passwortverwaltung und verschlüsselte Tresore
-- Clientseitige Verschlüsselung
-- HTTPS für den produktiven Betrieb
+- Masterpasswort-Oberfläche und Schlüsselverwaltung im Browser
+- Anbindung der Oberfläche an die REST-API (produktive, verschlüsselte Passwortverwaltung statt Demo-Daten)
+- Aktivierung von HTTPS im produktiven Betrieb

@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BINARY,
     JSON,
     VARBINARY,
     Boolean,
@@ -24,7 +25,7 @@ from sqlalchemy import (
     String,
     text,
 )
-from sqlalchemy.dialects.mysql import INTEGER, MEDIUMBLOB
+from sqlalchemy.dialects.mysql import INTEGER, MEDIUMBLOB, TINYINT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -32,6 +33,9 @@ from app.db.base import Base
 # INT UNSIGNED AUTO_INCREMENT (beginnt bei 1)
 UIntPK = INTEGER(unsigned=True)
 UInt = INTEGER(unsigned=True)
+# Tresor- und Eintrags-IDs: UUIDv4 als 16 Rohbytes, vom Client erzeugt (Teil des AAD, siehe DOKUMENTATION.md)
+UuidBytes = BINARY(16)
+UTinyInt = TINYINT(unsigned=True)
 
 _NOW = text("CURRENT_TIMESTAMP")
 _NOW_ON_UPDATE = text("CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
@@ -95,8 +99,16 @@ class User(Base):
 
 
 class Vault(Base):
+    """Tresor. Name und Beschreibung sind clientseitig verschlüsselt.
+
+    id: UUIDv4 (16 Rohbytes), vom Client erzeugt. format_version gilt für Name UND Beschreibung.
+    revision: optimistische Sperre (beginnt bei 1, jede Änderung erhöht sie um 1).
+    """
+
     __tablename__ = "vaults"
     __table_args__ = (
+        CheckConstraint("format_version >= 1", name="format_version"),
+        CheckConstraint("revision >= 1", name="revision"),
         CheckConstraint("LENGTH(name_nonce) = 12", name="name_nonce_len"),
         CheckConstraint("LENGTH(name_tag) = 16", name="name_tag_len"),
         CheckConstraint("description_nonce IS NULL OR LENGTH(description_nonce) = 12", name="desc_nonce_len"),
@@ -110,10 +122,12 @@ class Vault(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column("PK_Vault_ID", UIntPK, primary_key=True, autoincrement=True)
+    id: Mapped[bytes] = mapped_column("PK_Vault_ID", UuidBytes, primary_key=True, autoincrement=False)
     user_id: Mapped[int] = mapped_column(
         "FK_user_id", UInt, ForeignKey("users.PK_User_ID", ondelete="CASCADE"), index=True
     )
+    format_version: Mapped[int] = mapped_column(UTinyInt, server_default=text("1"))
+    revision: Mapped[int] = mapped_column(UInt, server_default=text("1"))
     encrypted_name: Mapped[bytes] = mapped_column(VARBINARY(1024))
     name_nonce: Mapped[bytes] = mapped_column(VARBINARY(12))
     name_tag: Mapped[bytes] = mapped_column(VARBINARY(16))
@@ -128,17 +142,29 @@ class Vault(Base):
 
 
 class VaultEntry(Base):
+    """Passworteintrag als verschlüsselter Block.
+
+    id und vault_id: UUIDv4 (16 Rohbytes). Der Favoriten-Status steht im verschlüsselten Block;
+    is_favorite bleibt NULL (per CHECK erzwungen). sort_order, last_accessed_at und deleted_at sind
+    reserviert und ungenutzt (Löschen ist hartes Löschen).
+    """
+
     __tablename__ = "vault_entries"
     __table_args__ = (
+        CheckConstraint("format_version >= 1", name="format_version"),
+        CheckConstraint("revision >= 1", name="revision"),
         CheckConstraint("LENGTH(nonce) = 12", name="nonce_len"),
         CheckConstraint("LENGTH(auth_tag) = 16", name="auth_tag_len"),
         CheckConstraint("LENGTH(encrypted_data) > 0", name="data_not_empty"),
+        CheckConstraint("is_favorite IS NULL", name="favorite_unused"),
     )
 
-    id: Mapped[int] = mapped_column("PK_VaultEntry_ID", UIntPK, primary_key=True, autoincrement=True)
-    vault_id: Mapped[int] = mapped_column(
-        "FK_vault_id", UInt, ForeignKey("vaults.PK_Vault_ID", ondelete="CASCADE"), index=True
+    id: Mapped[bytes] = mapped_column("PK_VaultEntry_ID", UuidBytes, primary_key=True, autoincrement=False)
+    vault_id: Mapped[bytes] = mapped_column(
+        "FK_vault_id", UuidBytes, ForeignKey("vaults.PK_Vault_ID", ondelete="CASCADE"), index=True
     )
+    format_version: Mapped[int] = mapped_column(UTinyInt, server_default=text("1"))
+    revision: Mapped[int] = mapped_column(UInt, server_default=text("1"))
     encrypted_data: Mapped[bytes] = mapped_column(MEDIUMBLOB)
     nonce: Mapped[bytes] = mapped_column(VARBINARY(12))
     auth_tag: Mapped[bytes] = mapped_column(VARBINARY(16))

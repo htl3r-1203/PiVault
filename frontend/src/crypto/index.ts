@@ -1,4 +1,4 @@
-// Öffentliche Schnittstelle des clientseitigen Kryptografie-Kerns (KAN-44, Schritt 1).
+// Öffentliche Schnittstelle des clientseitigen Kryptografie-Kerns (KAN-44; AAD mit UUID-IDs seit KAN-39).
 // Andere Module importieren nur aus '@/crypto', nicht aus den Einzeldateien.
 //
 // Schritt 2 ergänzt: Argon2id-Schlüsselableitung (Web Worker) und Verpackung des Tresorschlüssels.
@@ -36,3 +36,4 @@ export {
 } from './format'
 export type { EncryptedBlob, EncryptionContext, EncryptionPurpose } from './format'
 export { MAX_RANDOM_BYTES, generateNonce, randomBytes } from './random'
+export { UUID_BYTES, bytesToUuid, generateUuid, isUuidV4, uuidToBytes } from './uuid'

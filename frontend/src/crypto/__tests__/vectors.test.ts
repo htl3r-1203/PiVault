@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decrypt, encrypt, importAesKey } from '../aesGcm'
 import { buildAad, type EncryptionContext } from '../format'
-import { hex, toHex } from './helpers'
+import { ENTRY_A, VAULT_A, hex, toHex } from './helpers'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -55,18 +55,46 @@ describe('B) PiVault-Vektoren (Referenz: OpenSSL)', () => {
       return array
     }) as never)
 
+  // AAD-Hex und Tags: AAD aus unabhängiger Python-Berechnung (struct/uuid), Chiffretext/Tag aus OpenSSL (Node).
+  // Der Chiffretext ist für alle Fälle gleich (CTR-Strom hängt nicht vom AAD ab), nur der Tag unterscheidet sie.
+  const V2 = '01234567-89ab-4cde-8f01-23456789abcd'
+  const E2 = 'fedcba98-7654-4321-a0b1-c2d3e4f5a6b7'
   const cases: { name: string; context: EncryptionContext; aad: string; tag: string }[] = [
     {
-      name: 'Eintrag (Benutzer 1, Tresor 2, Eintrag 3)',
-      context: { purpose: 'entry', userId: 1, vaultId: 2, entryId: 3 },
-      aad: '50564c540104000000010000000200000003',
-      tag: '5f0beca0ed67b20a6160ec9baed60282',
+      name: 'Eintrag (Benutzer 1, Tresor 1111…, Eintrag 2222…)',
+      context: { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: ENTRY_A },
+      aad: '50564c540104000000011111111111114111811111111111111122222222222242228222222222222222',
+      tag: 'a1613667cfd22398d103ebbe8a18030c',
     },
     {
       name: 'Tresorschlüssel (Benutzer 7)',
       context: { purpose: 'vault-key', userId: 7 },
-      aad: '50564c540101000000070000000000000000',
-      tag: '7f14a229416d183b4670277266349f90',
+      aad: '50564c540101000000070000000000000000000000000000000000000000000000000000000000000000',
+      tag: '21786118b0b0af14f52c60967862d514',
+    },
+    {
+      name: 'Tresorname (Benutzer 1, Tresor 1111…)',
+      context: { purpose: 'vault-name', userId: 1, vaultId: VAULT_A },
+      aad: '50564c540102000000011111111111114111811111111111111100000000000000000000000000000000',
+      tag: 'fe1a9669ae39ec4d0185deecc0477b47',
+    },
+    {
+      name: 'Tresorbeschreibung (Benutzer 1, Tresor 1111…)',
+      context: { purpose: 'vault-description', userId: 1, vaultId: VAULT_A },
+      aad: '50564c540103000000011111111111114111811111111111111100000000000000000000000000000000',
+      tag: 'a5b301238d735288e6eb0fecbe59a54d',
+    },
+    {
+      name: 'Eintrag mit ungleichmäßigen Bytes (Byte-Reihenfolge, Benutzer 0xdeadbeef)',
+      context: { purpose: 'entry', userId: 0xdeadbeef, vaultId: V2, entryId: E2 },
+      aad: '50564c540104deadbeef0123456789ab4cde8f0123456789abcdfedcba9876544321a0b1c2d3e4f5a6b7',
+      tag: '8ebbc86fcb81fcac5736f2950bb97947',
+    },
+    {
+      name: 'Tresorname mit ungleichmäßigen Bytes',
+      context: { purpose: 'vault-name', userId: 0xdeadbeef, vaultId: V2 },
+      aad: '50564c540102deadbeef0123456789ab4cde8f0123456789abcd00000000000000000000000000000000',
+      tag: '4e95d6ed6f10f4311ab5660e1dc644f4',
     },
   ]
 

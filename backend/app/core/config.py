@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     # Höchstzahl gleichzeitiger Argon2id-Operationen (je 64 MiB RAM); weitere Anfragen warten
     max_concurrent_password_hashes: int = 4
 
+    # Tresore (KAN-39): Höchstzahl je Benutzer; die Prüfung läuft unter einer Benutzersperre und gilt damit
+    # auch bei gleichzeitigen Anfragen
+    max_vaults_per_user: int = 100
+    max_entries_per_user: int = 10_000
+    # Eintragslisten: Standard-Seitengröße (Höchstwert 200 fest im Code) und Byte-Budget der Chiffretexte je Seite
+    entries_page_default: int = 100
+    entries_page_max_bytes: int = 4 * 1024 * 1024
+
     # Request-Größenbegrenzung (Schutz vor DoS durch riesige Payloads; 1 MB Standard)
     max_request_body_bytes: int = 1_048_576
 

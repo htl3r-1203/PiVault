@@ -14,6 +14,10 @@
 > auf dem Pi. Die Beschreibung der einzelnen Tests stammt aus dem Quelltext in `backend/tests/`. Weil `pytest -q` keine
 > Einzelergebnisse ausgibt, gilt „bestanden“ für jeden einzelnen Test, weil kein Test als fehlgeschlagen gemeldet wurde.
 
+> **Hinweis (Ergänzung KAN-39):** Die Abschnitte 1–6 dokumentieren unverändert den historischen Lauf vom 24.11.2026 mit
+> 149 Testfällen. Die Ergebnisse nach der Tresor-API (KAN-39, 15.12.2026) stehen getrennt in **Abschnitt 7** und ersetzen
+> diesen Bericht nicht.
+
 ## 1. Zusammenfassung
 
 Alle 149 Testfälle des Backends laufen fehlerfrei durch. Die Tests prüfen gegen eine **echte MariaDB** (nicht gemockt) die
@@ -267,3 +271,63 @@ docker rm -f pivault-test-db
 
 Die Tests brechen absichtlich ab, wenn die Datenbank nicht `pivault_test` heißt: Sie löschen Benutzer und dürfen nie gegen die
 Entwicklungsdatenbank laufen. Ausführliche Ausgabe mit allen Testnamen: `pytest -v`.
+
+---
+
+## 7. Ergänzung KAN-39 – Tresor-API, Migration 002, Integrationsprüfung (15.12.2026)
+
+Ausgeführt auf dem **Fedora-Entwicklungsrechner** (nicht auf dem Raspberry Pi), Branch `feature/KAN-39-rest-api`. Alle automatisierten Tests liefen gegen
+Wegwerf-Datenbanken (MariaDB 11.4.13, Datenbank `pivault_test`, keine Mocks), nie gegen die Entwicklungsdatenbank.
+Die Abschnitte 1–6 oben (149 Testfälle, Lauf vom 24.11.2026) bleiben unverändert; diese 149 Tests laufen im neuen Gesamtlauf unverändert mit.
+
+### 7.1 Gesamtergebnis
+
+| Prüfung | Ergebnis |
+|---|---|
+| Backend `pytest` (gesamt) | **453 bestanden**, 0 fehlgeschlagen (108,7 s; 149 bestehende + 304 neue) |
+| Migrationstest `database/tests/test_migration_002.sh` | **48 bestanden**, 0 fehlgeschlagen |
+| Frontend `npm test` (Vitest) | **306 bestanden**, 1 übersprungen (vorher 267) |
+| Frontend `npm run type-check`, `npm run build`, `npm audit` | fehlerfrei, 0 Schwachstellen |
+| Integrationsszenario über Apache → Backend → Datenbank (separater Teststack) | **34 von 34** Prüfungen bestanden |
+
+### 7.2 Neue Backend-Testdateien (Tresor-API)
+
+| Datei | Testfälle | Schwerpunkt |
+|---|---:|---|
+| `test_key_bundle.py` | 62 | Anlegen/Lesen, nie überschreiben (409), byte-genaue Speicherung, Längen und Kanonizität von base64url, strenge KDF-Parameter (kein `true`/`"1"`/`1.0`), unbekannte/fehlende Felder |
+| `test_vaults_api.py` | 79 | CRUD, Revision (409 bei veraltet), Limit, ungültige IDs/Felder/Revisionen, Beschreibung nur vollständig, ID-Kollision ohne Besitzerhinweis, Kaskadenlöschen mit Benutzertrennung |
+| `test_entries_api.py` | 83 | CRUD, Verschieben zwischen Tresoren, Limit über alle Tresore, Größenlimits (256 KiB, 413), kein Klartext-Favorit, Paginierung (Reihenfolge, Cursor, Byte-Budget, ungültige Parameter) |
+| `test_vault_security.py` | 42 | 401 ohne Anmeldung für alle Routen, CSRF/Origin, Zugriff fremder Benutzer auf jedem Endpunkt (immer 404, Daten unverändert), `no-store` bei jedem Statuscode, keine Werte in Fehlern und Logs, Wächtertest für neue Routen |
+| `test_vault_concurrency.py` | 38 | Threads mit Barriere: Bundle-Anlegen (genau ein Gewinner), gleiche ID, Anlegen am Limit, gleiche Revision, Löschen gegen Ändern, Tresor-Löschen gegen Anlegen, Verschieben gegen Zieltresor-Löschen, Benutzer unabhängig |
+
+Gegenprobe: Ohne die Benutzersperre (`SELECT … FOR UPDATE`) scheitern 13 der Nebenläufigkeitstests, sie sind also wirksam.
+Frontend: `uuid.test.ts` sowie erweiterte AAD-/Referenzvektor-Tests (alle vier Zwecke, manipulierte und ungültige UUIDs, Bytereihenfolge).
+
+### 7.3 Migration 002 auf der lokalen Entwicklungsdatenbank
+
+| Schritt | Ergebnis |
+|---|---|
+| Vorabprüfung | Tresore 0, Einträge 0, Schlüsselbundles 0 (Benutzer 2, Sessions 1) |
+| Backup | `scripts/backup.sh` nach `~/pivault-backups/…` (außerhalb des Repositorys), Rechte `700`/`600`, 2 448 Byte, SHA-256 geprüft (OK) |
+| Wiederherstellungstest | Einspielen in eine temporäre Datenbank im Wegwerf-Container: gleiche Zeilenzahlen, gleicher Hash über alle Benutzerdaten inkl. Passwort-Hashes; Datenbank danach gelöscht |
+| Migration | „Migration 002 erfolgreich abgeschlossen.“, Exit-Code 0 |
+| Schema-Vergleich | `information_schema` (Spalten inkl. Reihenfolge, Indizes, Constraints, Fremdschlüssel, CHECKs, Engine): **identisch** mit einem frisch aus `schema.sql` gebauten Schema |
+| Benutzerdaten danach | Hash über alle Benutzerdaten **identisch** zu vorher (2 Benutzer, 1 Session) |
+
+Wiederanlauf: Der Migrationstest bricht die Migration nach **jeder** der 8 DDL-Anweisungen ab und führt sie erneut aus; jedes Mal entsteht das frische Schema. Außerdem getestet: Abbruch ohne Änderung bei vorhandenem Tresor, Eintrag oder Schlüsselbundle (auch mit `--force`), Wiederholung bei bereits migrierter Datenbank (auch mit Daten).
+
+### 7.4 Integrationsprüfung des Docker-Stacks
+
+- Images neu gebaut, Stack gestartet (`docker compose up --build -d`, keine Volumes gelöscht): `frontend`, `backend`, `database` alle **healthy**; `/api/health` liefert `{"status":"ok","database":"ok"}` mit `Cache-Control: no-store`.
+- Registrierung, Anmeldung, `/api/auth/me` und Abmeldung gegen das migrierte Schema: erfolgreich (nach Abmeldung 401).
+- Separater Teststack (eigener Compose-Projektname, andere Ports, Datenbank im RAM, frische Installation aus `schema.sql` mit den eingeschränkten Rechten aus `privileges.sh`): Szenario mit synthetischen Daten über Apache (`PUT`/`DELETE`, 256-KiB-Eintrag, 413, Paginierung, Verschieben, Mandantentrennung, Fehlerheader) **34/34**. Stack danach abgebaut.
+- Browser (Anmeldung, Dashboard, Eintragsformular mit **Passwortgenerator**): Generator liefert ein 20-stelliges Passwort („Sehr stark“), das Dashboard zeigt weiterhin den Demo-Modus. Alle Netzwerkanfragen des Browsers waren erfolgreich (einzige 401: die erwartete Sitzungsabfrage vor der Anmeldung).
+- Container-Logs (Backend, Frontend, Datenbank): keine Fehler; die Datenbank meldet nur bekannte Umgebungswarnungen (`io_uring`, `memory.pressure`).
+- Zeitzone: Backend- und Datenbank-Container laufen in UTC; `compose.yaml` legt dies jetzt mit `TZ: UTC` ausdrücklich fest.
+
+### 7.5 Grenzen dieser Ergänzung
+
+- Die **REST-API ist implementiert und getestet, aber nicht mit einer produktiven clientseitigen Passwortverwaltung verbunden**: Die Oberfläche nutzt weiter das Demo-Repository, ein Ende-zu-Ende-Test mit echter Verschlüsselung im Browser existiert daher nicht.
+- Eine Browser-**Konsole** wurde nicht separat aufgezeichnet; geprüft wurden Netzwerkanfragen, Oberfläche und Container-Logs.
+- Migration 002 und die Tresor-API wurden **nicht auf dem Raspberry Pi** ausgeführt oder getestet.
+- Lasttests mit vielen gleichzeitigen Benutzern und Messungen auf dem Pi stehen aus. Ein einzelner Benutzer kann mit sehr vielen gleichzeitigen schreibenden Anfragen den Verbindungspool (15 Verbindungen) kurzzeitig auslasten.
