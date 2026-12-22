@@ -3,7 +3,7 @@
 // Hier geht es nur um das Login-Passwort. Das Master-Passwort des Tresors wird nie an das Backend gesendet.
 
 import { reactive } from 'vue'
-import { api, setCsrfToken } from './api'
+import { ApiError, api, notifyUnauthorized, setCsrfToken } from './api'
 
 export interface User {
   id: number
@@ -50,6 +50,24 @@ export async function loadUser(): Promise<void> {
     setSession(null)
   } finally {
     authState.loaded = true
+  }
+}
+
+/**
+ * Prüft die Session erneut, z. B. wenn der Browser die Seite aus dem Back/Forward-Cache wiederherstellt.
+ * Gültig: Benutzer und CSRF-Token übernehmen (auch einen inzwischen anderen Benutzer). 401: Benutzer verwerfen und
+ * zur Anmeldung leiten. Server nicht erreichbar oder anderer Fehler: Fehler weiterreichen, nichts wird freigegeben.
+ */
+export async function revalidateUser(): Promise<void> {
+  try {
+    setSession(await api.get<AuthResponse>('/api/auth/me'))
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      clearUser()
+      notifyUnauthorized()
+      return
+    }
+    throw error
   }
 }
 

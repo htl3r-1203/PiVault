@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, reactive } from 'vue'
 import { ApiError } from '@/services/api'
 import { AUTO_LOCK_MS, VaultLockedError, createKeyManager } from '../keyManager'
+import { createEncryptedVaultRepository } from '../encryptedVaultRepository'
 import { createFakeVaultApi } from './fakeVaultApi'
 
 const MASTER = 'SYNTH-Master-Passwort-6b1e!'
@@ -229,5 +230,196 @@ describe('Key-Manager', () => {
     await keyManager.retry()
     await waitFor(() => keyManager.state.status !== 'checking')
     expect(keyManager.state.status).toBe('setup-required')
+  })
+})
+
+// Back/Forward-Cache: Der Browser friert die Seite beim Verlassen samt Arbeitsspeicher ein und stellt sie bei
+// "Zurück"/"Vor" wieder her. Simuliert über ein eigenes Ereignisziel statt window.
+describe('Key-Manager: Seite verlassen und Wiederherstellung (Back/Forward-Cache)', () => {
+  type Outcome = 'valid' | 'invalid' | 'network' | { switchTo: number }
+
+  /** Key-Manager mit Seitenereignissen und steuerbarer Session-Prüfung (wie revalidateUser) */
+  async function loadWithPage(userId = 7) {
+    const page = new EventTarget()
+    const verify = { calls: 0, outcome: 'valid' as Outcome }
+    auth = reactive({ user: { id: userId } })
+    const keyManager = createKeyManager({
+      api: fake.api,
+      auth,
+      page,
+      async verifySession() {
+        verify.calls += 1
+        const outcome = verify.outcome
+        if (outcome === 'network') throw new ApiError(0, 'Der Server ist nicht erreichbar.', {}, 'network')
+        if (outcome === 'invalid') auth.user = null
+        else if (typeof outcome === 'object') auth.user = { id: outcome.switchTo }
+        else auth.user = { id: auth.user!.id }
+      },
+    })
+    await settle()
+    const hide = () => page.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }))
+    const show = (persisted = true) => page.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }))
+    return { keyManager, page, verify, hide, show }
+  }
+
+  async function unlocked() {
+    await createBundle()
+    const ctx = await loadWithPage(7)
+    await ctx.keyManager.unlock(MASTER)
+    expect(ctx.keyManager.state.status).toBe('unlocked')
+    return ctx
+  }
+
+  it('pagehide sperrt synchron: Schlüssel, Sessions und Daten (onLock) sind sofort verworfen', async () => {
+    const { keyManager, hide } = await unlocked()
+    const session = keyManager.session()
+    const onLock = vi.fn()
+    keyManager.onLock(onLock)
+    hide()
+    // ohne await: gilt, bevor der Browser die Seite einfriert
+    expect(keyManager.state.status).toBe('checking')
+    expect(keyManager.state.restoring).toBe(true)
+    expect(onLock).toHaveBeenCalledTimes(1)
+    expect(keyManager.isCurrent(session)).toBe(false)
+    expect(() => keyManager.assertCurrent(session)).toThrow(VaultLockedError)
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+  })
+
+  it('Wiederherstellung mit gültiger Session: Prüfung, dann gesperrt; erst das Masterpasswort entsperrt', async () => {
+    const { keyManager, verify, hide, show } = await unlocked()
+    hide()
+    show()
+    expect(keyManager.state.status).toBe('checking')
+    await waitFor(() => keyManager.state.status !== 'checking')
+    expect(verify.calls).toBe(1)
+    expect(keyManager.state.status).toBe('locked')
+    expect(keyManager.state.restoring).toBe(false)
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+    await keyManager.unlock(MASTER)
+    expect(keyManager.state.status).toBe('unlocked')
+  })
+
+  it('Wiederherstellung mit abgelaufener Session bzw. nach Abmelden: alles verworfen', async () => {
+    const { keyManager, verify, hide, show } = await unlocked()
+    hide()
+    verify.outcome = 'invalid'
+    show()
+    await waitFor(() => keyManager.state.status !== 'checking')
+    await settle()
+    expect(keyManager.state.status).toBe('uninitialized')
+    expect(keyManager.state.restoring).toBe(false)
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+  })
+
+  it('Wiederherstellung nach Benutzerwechsel: Paket des neuen Benutzers, nichts vom alten', async () => {
+    const { keyManager, verify, hide, show } = await unlocked()
+    hide()
+    verify.outcome = { switchTo: 8 }
+    const before = fake.requests.length
+    show()
+    await waitFor(() => keyManager.state.status !== 'checking')
+    await settle()
+    expect(keyManager.state.status).toBe('locked')
+    expect(keyManager.state.restoring).toBe(false)
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+    expect(fake.requests.slice(before).filter((r) => r.path === '/api/key-bundle').length).toBeGreaterThanOrEqual(1)
+    // Das Paket ist an Benutzer 7 gebunden: Als Benutzer 8 lässt es sich mit demselben Passwort nicht öffnen
+    await keyManager.unlock(MASTER)
+    expect(keyManager.state.status).toBe('locked')
+  })
+
+  it('Wiederherstellung bei Netzwerkfehler: bleibt gesperrt; "Erneut versuchen" prüft die Session erneut', async () => {
+    const { keyManager, verify, hide, show } = await unlocked()
+    hide()
+    verify.outcome = 'network'
+    show()
+    await waitFor(() => keyManager.state.status !== 'checking')
+    expect(keyManager.state.status).toBe('error')
+    expect(keyManager.state.error).toContain('bleibt gesperrt')
+    expect(keyManager.state.restoring).toBe(true)
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+    await keyManager.unlock(MASTER) // im Fehlerzustand wirkungslos
+    expect(keyManager.state.status).toBe('error')
+
+    verify.outcome = 'valid'
+    await keyManager.retry()
+    expect(verify.calls).toBe(2)
+    expect(keyManager.state.status).toBe('locked')
+    expect(keyManager.state.restoring).toBe(false)
+  })
+
+  it('Entsperren läuft während pagehide: das Ergebnis wird verworfen, auch nach der Wiederherstellung', async () => {
+    await createBundle()
+    const { keyManager, hide, show } = await loadWithPage(7)
+    const pending = keyManager.unlock(MASTER)
+    expect(keyManager.state.status).toBe('unlocking')
+    hide()
+    await pending
+    expect(keyManager.state.status).toBe('checking')
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+    show()
+    await waitFor(() => keyManager.state.status !== 'checking')
+    expect(keyManager.state.status).toBe('locked')
+    expect(() => keyManager.session()).toThrow(VaultLockedError)
+  })
+
+  it('Tresoroperationen laufen während pagehide: keine entschlüsselten Daten, keine weiteren Anfragen', async () => {
+    const { keyManager, hide } = await unlocked()
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const api = { ...fake.api, listVaults: async () => (await held, fake.api.listVaults()) }
+    const repo = createEncryptedVaultRepository(api, (s) => keyManager.assertCurrent(s))
+    const session = keyManager.session()
+    await repo.createVault(session, { name: 'SYNTH-Tresor', description: '' })
+    const loading = repo.load(session)
+    const creating = repo.createVault(session, { name: 'SYNTH-Neu', description: '' }) // verschlüsselt noch
+    hide()
+    const before = fake.requests.length
+    release()
+    await expect(loading).rejects.toBeInstanceOf(VaultLockedError)
+    await expect(creating).rejects.toBeInstanceOf(VaultLockedError)
+    expect(fake.requests.slice(before).filter((r) => r.method !== 'GET')).toEqual([])
+    await expect(repo.load(session)).rejects.toBeInstanceOf(VaultLockedError)
+  })
+
+  it('Laden des Schlüsselpakets läuft während pagehide: Ergebnis verworfen, nach Wiederherstellung neu geladen', async () => {
+    await createBundle()
+    auth = reactive({ user: { id: 7 } })
+    const page = new EventTarget()
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const api = { ...fake.api, getKeyBundle: async () => (await held, fake.api.getKeyBundle()) }
+    const keyManager = createKeyManager({ api, auth, page, verifySession: async () => {} })
+    expect(keyManager.state.status).toBe('checking')
+    page.dispatchEvent(new Event('pagehide'))
+    release()
+    await settle()
+    expect(keyManager.state.status).toBe('checking') // verworfenes Ergebnis setzt nicht "gesperrt"
+    expect(keyManager.state.restoring).toBe(true)
+    page.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await waitFor(() => keyManager.state.status !== 'checking')
+    expect(keyManager.state.status).toBe('locked')
+  })
+
+  it('normaler Seitenaufruf (pageshow ohne persisted) und andere Ereignisse sperren nicht und prüfen nichts', async () => {
+    const { keyManager, verify, page, show } = await unlocked()
+    show(false)
+    for (const type of ['popstate', 'hashchange', 'visibilitychange', 'focus', 'blur']) page.dispatchEvent(new Event(type))
+    await settle()
+    expect(keyManager.state.status).toBe('unlocked')
+    expect(verify.calls).toBe(0)
+    expect(() => keyManager.session()).not.toThrow()
+  })
+
+  it('ohne Anmeldung: pagehide/pageshow ändern nichts', async () => {
+    const { keyManager, verify, hide, show } = await loadWithPage(7)
+    auth.user = null
+    await settle()
+    hide()
+    show()
+    await settle()
+    expect(keyManager.state.status).toBe('uninitialized')
+    expect(keyManager.state.restoring).toBe(false)
+    expect(verify.calls).toBe(0)
   })
 })

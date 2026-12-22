@@ -10,9 +10,12 @@ import { keyManager } from '@/services/vault/keyManager'
 
 const route = useRoute()
 // Gesperrt: Die Tresor-Ansichten werden gar nicht erst gerendert, auch nicht über direkte Routen.
-// Ausnahme sind Seiten ohne Tresordaten (meta.availableLocked, derzeit nur die Einstellungen).
+// Ausnahme sind Seiten ohne Tresordaten (meta.availableLocked, derzeit nur die Einstellungen), außer nach einer
+// Wiederherstellung aus dem Back/Forward-Cache, solange die Session noch nicht neu geprüft ist.
 const unlocked = computed(() => keyManager.state.status === 'unlocked')
-const showView = computed(() => unlocked.value || route.meta.availableLocked === true)
+const showView = computed(
+  () => unlocked.value || (route.meta.availableLocked === true && !keyManager.state.restoring),
+)
 
 // Desktop: gemerkter Zustand (nur UI-Präferenz). Mobil: Seitenleiste ist ein Overlay und startet geschlossen.
 const collapsed = ref(getSidebarCollapsed())

@@ -91,7 +91,7 @@ async function signOut() {
     </nav>
 
     <div class="nav__footer">
-      <p v-if="authState.user" class="nav__user" :title="displayName">
+      <p v-if="authState.user && !keyManager.state.restoring" class="nav__user" :title="displayName">
         <span class="nav__user-name">{{ displayName }}</span>
         <span class="nav__user-sub">@{{ authState.user.username }}</span>
       </p>

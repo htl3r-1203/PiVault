@@ -19,8 +19,15 @@
 // tatsächlich freigibt oder überschreibt, ist nicht steuerbar. Strings (z. B. das eingetippte Passwort im
 // Eingabefeld) lassen sich nicht überschreiben.
 //
-// Race Conditions: Jede Zustandsänderung, die Schlüssel ungültig macht (Sperren, Abmelden, Benutzerwechsel),
-// erhöht `epoch`. Asynchrone Vorgänge merken sich die Epoche beim Start und verwerfen ihr Ergebnis, wenn sie
+// Seite verlassen (pagehide): Der Browser kann die Seite samt Arbeitsspeicher im Back/Forward-Cache aufbewahren
+// und bei "Zurück"/"Vor" unverändert wiederherstellen. Darum wird beim Verlassen synchron gesperrt: Schlüssel,
+// entschlüsselte Daten (onLock) und laufende Vorgänge werden verworfen, und bis zur erneuten Prüfung gilt
+// `restoring`. Wird die Seite wiederhergestellt (pageshow mit persisted = true), prüft der Key-Manager zuerst die
+// Server-Session: ungültig -> Abmelden und Anmeldung, gültig -> gesperrt (Masterpasswort nötig), Server nicht
+// erreichbar -> gesperrt mit Fehler. Interne Navigation (Vue Router) löst kein pagehide aus und sperrt nicht.
+//
+// Race Conditions: Jede Zustandsänderung, die Schlüssel ungültig macht (Sperren, Abmelden, Benutzerwechsel,
+// Seite verlassen), erhöht `epoch`. Asynchrone Vorgänge merken sich die Epoche beim Start und verwerfen ihr Ergebnis, wenn sie
 // sich inzwischen geändert hat. Tresoroperationen erhalten eine KeySession; das Repository prüft vor jedem
 // Schritt mit assertCurrent(), dass diese noch gilt.
 
@@ -28,7 +35,7 @@ import { reactive, readonly, watch } from 'vue'
 import { CryptoFormatError, CryptoUnavailableError, DecryptionError, KdfError, createVaultKey, unlockVaultKey } from '@/crypto'
 import type { VaultKeyBundle } from '@/crypto'
 import { ApiError } from '@/services/api'
-import { authState } from '@/services/auth'
+import { authState, revalidateUser } from '@/services/auth'
 import { bundleFromDto, bundleToDto, vaultApi, type VaultApi } from './vaultApi'
 
 export type KeyStatus = 'uninitialized' | 'checking' | 'setup-required' | 'locked' | 'unlocking' | 'unlocked' | 'error'
@@ -57,10 +64,19 @@ export class VaultLockedError extends Error {
 interface KeyManagerDeps {
   api?: Pick<VaultApi, 'getKeyBundle' | 'createKeyBundle'>
   auth?: { readonly user: { readonly id: number } | null }
+  /** Prüft die Server-Session und aktualisiert `auth` (ungültig -> Benutzer verworfen); wirft, wenn unerreichbar */
+  verifySession?: () => Promise<void>
+  /** Quelle von pagehide/pageshow (Standard: window, ohne Browser keine) */
+  page?: EventTarget | null
 }
 
 /** Erzeugt einen Key-Manager. Die Anwendung nutzt genau eine Instanz (keyManager); Tests erzeugen eigene. */
-export function createKeyManager({ api = vaultApi, auth = authState }: KeyManagerDeps = {}) {
+export function createKeyManager({
+  api = vaultApi,
+  auth = authState,
+  verifySession = revalidateUser,
+  page = typeof window !== 'undefined' ? window : null,
+}: KeyManagerDeps = {}) {
   const state = reactive({
     status: 'uninitialized' as KeyStatus,
     /** Fehlermeldung für den Benutzer (enthält nie Passwörter oder Schlüsseldaten) */
@@ -71,6 +87,8 @@ export function createKeyManager({ api = vaultApi, auth = authState }: KeyManage
     lockReason: null as LockReason | null,
     /** true, solange beim Entsperren/Einrichten noch kein Schlüsselpaket existierte */
     settingUp: false,
+    /** Seite wurde verlassen und ist ggf. aus dem Back/Forward-Cache zurück: Session noch nicht neu geprüft */
+    restoring: false,
   })
 
   let epoch = 0
@@ -141,7 +159,7 @@ export function createKeyManager({ api = vaultApi, auth = authState }: KeyManage
     invalidate()
     userId = forUser
     bundle = null
-    Object.assign(state, { status: 'checking', error: '', notice: '', lockReason: null, settingUp: false })
+    Object.assign(state, { status: 'checking', error: '', notice: '', lockReason: null, settingUp: false, restoring: false })
     const started = epoch
     try {
       const loaded = bundleFromDto(await api.getKeyBundle())
@@ -163,9 +181,45 @@ export function createKeyManager({ api = vaultApi, auth = authState }: KeyManage
     }
   }
 
-  /** Neu laden nach einem Fehler */
+  /** Neu laden nach einem Fehler (nach einer Wiederherstellung zuerst erneut die Session prüfen) */
   async function retry(): Promise<void> {
-    if (userId !== null) await initialize(userId)
+    if (state.restoring) await verifyRestored()
+    else if (userId !== null) await initialize(userId)
+  }
+
+  // ------------------------------------------------------------------ Seite verlassen / wiederhergestellt
+  /** pagehide: synchron sperren, bevor der Browser die Seite einfriert (Back/Forward-Cache) oder verwirft. */
+  function onPageHide(): void {
+    if (userId === null) return
+    invalidate()
+    Object.assign(state, { status: 'checking', error: '', notice: '', lockReason: null, settingUp: false, restoring: true })
+  }
+
+  /** pageshow: nur bei Wiederherstellung aus dem Back/Forward-Cache (persisted) die Session neu prüfen. */
+  function onPageShow(event: Event): void {
+    if ((event as PageTransitionEvent).persisted && state.restoring) void verifyRestored()
+  }
+
+  /**
+   * Server-Session nach einer Wiederherstellung prüfen. Bis dahin bleibt alles gesperrt und `restoring` gesetzt.
+   * Ungültig: verifySession verwirft den Benutzer (-> reset, Weiterleitung zur Anmeldung). Gültig: Schlüsselpaket
+   * des (ggf. neuen) Benutzers laden, der Tresor bleibt gesperrt. Fehler (z. B. Netzwerk): gesperrt mit Meldung.
+   */
+  async function verifyRestored(): Promise<void> {
+    const started = epoch
+    Object.assign(state, { status: 'checking', error: '' })
+    try {
+      await verifySession()
+    } catch (error) {
+      if (started !== epoch) return
+      state.status = 'error'
+      state.error = message(error, 'Die Anmeldung konnte nicht geprüft werden.') + ' Der Tresor bleibt gesperrt.'
+      return
+    }
+    if (started !== epoch) return // Abmelden oder Benutzerwechsel wurde bereits verarbeitet
+    const current = auth.user?.id ?? null
+    if (current === null) reset()
+    else await initialize(current)
   }
 
   /**
@@ -249,7 +303,7 @@ export function createKeyManager({ api = vaultApi, auth = authState }: KeyManage
     invalidate()
     userId = null
     bundle = null
-    Object.assign(state, { status: 'uninitialized', error: '', notice: '', lockReason: null, settingUp: false })
+    Object.assign(state, { status: 'uninitialized', error: '', notice: '', lockReason: null, settingUp: false, restoring: false })
   }
 
   /** Schlüsselzugriff für eine Operation. Wirft VaultLockedError, wenn nicht entsperrt. */
@@ -282,6 +336,9 @@ export function createKeyManager({ api = vaultApi, auth = authState }: KeyManage
     },
     { immediate: true },
   )
+
+  page?.addEventListener('pagehide', onPageHide)
+  page?.addEventListener('pageshow', onPageShow)
 
   return {
     state: readonly(state),
