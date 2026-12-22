@@ -49,43 +49,6 @@ Der letzte Befehl erzeugt ausschließlich synthetische Daten. Er prüft Tablespa
 | Wiederhergestellte Schlüsselkopie | Mit der zuvor gesicherten Kopie am Original-Laborvolume wieder healthy, synthetischer Prüfwert 47 gelesen |
 | Reichweite der Wiederherstellungsprobe | Lokale Kopie auf tmpfs. Organisatorische Übergabe, verschlüsseltes Offline-Escrow und Wiederanlauf auf Ersatzhardware stehen aus |
 
-## Deployment nach gemeinsamer Freigabe
-
-1. Geprüfte Image-IDs von frontend und backend mit docker inspect --format '{{.Image}}' festhalten und lokal unter eindeutigen Rollback-Tags sichern. Compose-Dateien, Apache-Konfiguration und .env mit privaten Rechten auf dem verschlüsselten Backup-Medium sichern. Aktuellen Serve-Status festhalten.
-2. Gemeinsamen Frontend-/API-Stand im Labor prüfen. Wartungsfenster beginnen, Schreibzugriffe durch Stoppen von Frontend und Backend sperren. Aktuelles Backup erstellen und in einer separaten Instanz restaurieren. Vor Freigabe prüfen, ob alle erwarteten Tabellen, Constraints und Zeilenzahlen übereinstimmen.
-3. Bei frischem Volume initialisiert schema.sql bereits das Zielschema. Auf diesem bestehenden Pi war PK_Vault_ID noch INT AUTO_INCREMENT. Beide Tresortabellen waren leer und users.master_kdf_salt überall NULL. Direkt vor 002 erneut prüfen. Bei belegten Tresoren oder alten Bundles stoppen und Datenübernahme abstimmen. Migration 001 nur bei nachweislich fehlendem Ausgangsschema einplanen.
-4. Erst nach Freigabe 002 einspielen. Bei DDL-Fehlern Schreibsperre beibehalten. UUID-Spalten, Revision, Formatversion und Constraints mit database/schema.sql vergleichen.
-5. Als Tailnet-Admin HTTPS aktivieren. Vor Aktivierung freien Port 443 und bestehende Serve-Routen prüfen. Im Projektverzeichnis ausführen:
-
-```bash
-# Erst im genehmigten Wartungsfenster, nach geprüftem Backup
-docker compose exec -T database sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot "$MARIADB_DATABASE"' < database/migrations/002_uuid_ids_revision.sql
-export TAILNET_FQDN=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
-export COMPOSE_FILE=compose.yaml:infra/compose.tailnet.yaml
-docker compose config -q
-docker compose up -d --wait --build --no-deps backend
-docker compose up -d --wait --build --no-deps frontend
-docker compose ps
-tailscale serve --bg --https=443 http://127.0.0.1:8080
-tailscale serve status
-```
-
-Die beiden Umgebungsvariablen auch für spätere Compose-Aufrufe setzen. Nur bei bestandener DB-Migration und gesundem Backend fortsetzen. KAN-41 separat freigeben, dafür frisches Volume mit bereitgestelltem Produktionsschlüssel initialisieren, Backup importieren, Tablespaces und Daten vergleichen, altes Volume für Rückkehr aufbewahren.
-
-6. Von einem zugelassenen zweiten Tailnet-Gerät prüfen:
-
-```bash
-read -r -p "Vollständiger MagicDNS-Name des Pi: " host
-curl --fail --show-error -D - "https://$host/api/health"
-openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error </dev/null
-```
-
-Browser muss ohne Warnung laden. In der Konsole müssen window.isSecureContext und Boolean(window.crypto.subtle) true liefern. Mit synthetischem Konto Login, Reload, Logout und verweigerten Zugriff danach prüfen. In DevTools nur Attribute des Sitzungscookies protokollieren (Secure, HttpOnly, SameSite=Lax, Path=/). Öffentliche/LAN-Ports 8080/8443 müssen geschlossen sein. Erst dann Wartungsfenster beenden.
-
-## Rollback
-
-Vor Öffnung für Schreibzugriffe bei einem Fehler die neuen Anwendungscontainer stoppen. Neu angelegte Serve-Route mit tailscale serve --https=443 off entfernen. Vorherigen Compose-/Umgebungsstand und gesicherte Image-Tags verwenden. Bei Schemaänderung Vorab-Dump in ein **neues** Volume importieren, Vergleich prüfen, dann DB-Mount auf das restaurierte Volume richten. Beide Anwendungscontainer erst mit passender alter DB starten. Bei Rückkehr zu HTTP keine echten Anmeldungen zulassen. Nach neuen Benutzerschreibvorgängen zuerst den aktuellen Stand sichern und Datenabgleich abstimmen. Kein automatischer Downgrade und kein Löschen von Volumes.
-
 ## Nachweise der ersten Prüfung
 
 | Prüfung auf dem Pi | Ergebnis |
@@ -147,3 +110,108 @@ openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$hos
 
 4. In DevTools müssen `window.isSecureContext` und `Boolean(window.crypto.subtle)` true liefern. Mit synthetischem Konto registrieren, anmelden, Seite neu laden und abmelden. In Network die API-Statuscodes prüfen, nach Logout muss /api/auth/me 401 liefern. Im Cookie-Inspektor Secure, HttpOnly, SameSite=Lax und Path=/ prüfen. Keine Cookie-Werte, CSRF-Tokens oder HAR-Dateien ablegen. In Console und Network auf Mixed Content, blockierte Assets und HTTP-Anfragen achten. Uhrzeit, Client, Ergebnis und Zertifikatsablauf festhalten. Serve verwaltet die Erneuerung. In Machines → Pi → TLS certificate und regelmäßig von einem zweiten Gerät Ablauf und Vertrauenskette prüfen.
 5. Mit ausgeschaltetem Tailscale von einem unabhängigen Client Zugriff prüfen. Router-Portweiterleitungen und öffentliche IPv6-Freigaben kontrollieren. Allein eine erfolglose DNS-Auflösung beweist keine Sperre der produktiven Docker-Ports. Nach Testfreigabe zur Beendigung nur die eigene Route mit `tailscale serve --https=443 off` entfernen, Laborkomponenten mit `docker compose -p pivault-https-woyvclr3 --env-file /tmp/pivault-https.WOYvClr3/lab.env -f compose.yaml -f infra/compose.tailnet.yaml -f /tmp/pivault-https.WOYvClr3/lab.yaml stop` stoppen. Volume erhalten.
+
+## Berechtigungen und Serverbefunde
+
+namei -l /srv/pivault/.env ergab /srv 0755, Projektverzeichnis 2775 (admin:pivault-dev), Datei 0664 (maxim:pivault-dev). Damit kann jeder lokale Benutzer die Datei lesen. maxim, markiian und admin gehören zur Projekt- und Docker-Gruppe. Gruppenmitglieder können über das beschreibbare Elternverzeichnis die Datei ersetzen. Die laufenden Container erhalten Umgebungsvariablen, die Produktions-.env ist nicht in Container gemountet. Compose liest die Datei beim Aufruf. fuser zeigte zum Prüfzeitpunkt keinen für den Benutzer sichtbaren offenen Dateideskriptor. Frühere Leser lassen sich daraus nicht bestimmen.
+
+**Vorbereitet, Freigabe und Eigentümerzugriff erforderlich:** Der Eigentümer führt `chmod 0640 /srv/pivault/.env` aus. Ein zweiter berechtigter Betreiber prüft `docker compose config -q`. Compose mit einer restriktiven Kopie (0640, privates Verzeichnis) wurde erfolgreich validiert. 0600 eignet sich bei künftig ausschließlich einem leseberechtigten Betriebsbenutzer. Falls Teamzugriff scheitert, Gruppenmitgliedschaft prüfen. Die sichere Rückfallmöglichkeit ist ein Compose-Aufruf als Eigentümer.
+
+Es gab keine Treffer der geprüften aktuellen Passwortwerte in den verfügbaren Compose-Logs und den erreichbaren Git-Patches. In der Git-Pfadsuche erschien nur .env.example. Die Suche im Projekt nach .env*, PEM, .keys und komprimierten SQL-Dumps fand nur die beiden Env-Dateien. Externe Backup-Medien, alte oder gelöschte Logs sowie transformierte Geheimnisse sind damit nicht geprüft. Wegen der nachweislichen lokalen Lesbarkeit und fehlender historischer Zugriffsnachweise Rotation der DB-Zugangsdaten im Wartungsfenster einplanen, insbesondere bei weiteren lokalen Konten oder Wiederverwendung. Passwortänderung auch am MariaDB-Konto vornehmen, Containerkonfiguration synchron aktualisieren und DB-Health prüfen. Änderung der Env allein aktualisiert kein bestehendes MariaDB-Konto.
+
+SSH lauscht auf allen Interfaces. sshd -T scheiterte am nicht lesbaren 50-cloud-init.conf. nftables-, ufw- und firewalld-Systemdienste meldeten inactive. Docker und Tailscale können dennoch aktive Filter-/NAT-Regeln unterhalten. tailscale0 hat IPv4 und IPv6. Ein Teammitglied mit sudo prüft lokal:
+
+```bash
+# Tatsächlichen SSH-Benutzer, Client-Adresse und Client-Hostnamen einsetzen
+sudo sshd -T -C "user=$USER,addr=$CLIENT_IP,host=$CLIENT_HOST" |
+  grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|authenticationmethods|allowusers|denyusers|allowgroups|denygroups) '
+sudo sshd -T -C "user=root,addr=$CLIENT_IP,host=$CLIENT_HOST" | grep '^permitrootlogin '
+sudo nft list ruleset
+sudo iptables-save
+sudo ip6tables-save
+ip -br addr show tailscale0
+ss -lntup
+docker compose ps
+```
+
+Auf INPUT, FORWARD, Docker-NAT, Quellinterface und IPv6 achten. Von einem LAN-Gerät ohne Tailscale nur die bekannten PiVault-Ports über LAN-Adresse prüfen, anschließend vom berechtigten Tailnet-Gerät über HTTPS. Nach dem Cutover dürfen LAN-Clients dort keine Anwendung erreichen. Docker kann veröffentlichten Traffic vor den üblichen UFW-Regeln umleiten. [Docker-Firewallverhalten](https://docs.docker.com/engine/network/packet-filtering-firewalls/)
+
+### Memory-Controller
+
+Debian 13.7 trixie, Kernel 6.18.50+rpt-rpi-2712, CONFIG_MEMCG=y. Die effektiven Bootargumente enthalten cgroup_disable=memory, die reguläre /boot/firmware/cmdline.txt enthält keinen cgroup-Parameter. Der Device Tree liefert den Disable-Parameter mit. cgroup v2 bietet cpuset, cpu, io, pids. Alle drei laufenden Produktivcontainer zeigen HostConfig.Memory=0 und haben kein memory.max. Beim Laborstart meldete Docker ausdrücklich „Limitation discarded“.
+
+Im separat freigegebenen Wartungsfenster zuerst Konsolen-/SD-Zugriff und Backup sichern. `sudo cp -a --no-clobber /boot/firmware/cmdline.txt /boot/firmware/cmdline.txt.pre-pivault` ausführen und prüfen, dass die Kopie der aktuellen Version entspricht. Mit sudoedit auf der bestehenden **einzigen Zeile** cgroup_enable=memory ergänzen. Das ist der Override des Raspberry-Pi-Kernels für die geerbte Einstellung. Beschädigte Bootargumente können den Remote-Zugriff verhindern. Erst nach ausdrücklicher Neustartfreigabe rebooten. [Erklärung des Pi-Kernelteams](https://github.com/raspberrypi/linux/issues/6980)
+
+Nach dem Boot `cat /sys/fs/cgroup/cgroup.controllers` und `docker info` prüfen. Erst mit vorhandenem memory-Controller die neu bereitzustellenden Container mit den Compose-Limits erstellen. Je Container `docker inspect --format '{{.HostConfig.Memory}}' NAME` und `docker exec NAME cat /sys/fs/cgroup/memory.max` prüfen. Erwartet in Bytes: 268435456, 1073741824 und 1610612736. Unter synthetischer Last auf OOMKilled und Neustarts achten. Bei Bootfehler Sicherung auf der Bootpartition an der Konsole oder per Kartenleser zurückkopieren. Bei Laufzeitfehlern `sudo cp -a /boot/firmware/cmdline.txt.pre-pivault /boot/firmware/cmdline.txt` und Neustart separat freigeben. Keine Bootänderung durchgeführt.
+
+## Kontrollierter gemeinsamer Cutover
+
+Teamentscheidung: KAN-41 wird vor der finalen Endabnahme produktiv eingerichtet. Die .env erhält 0640, eine geprüfte Schlüsselkopie wird getrennt und sicher hinterlegt. Das kontrollierte Abnahme-Deployment ist auf das Team und synthetische Testvorgänge beschränkt. Allgemeine Benutzerzugriffe bleiben bis zur bestandenen Endabnahme einschließlich KAN-47 gesperrt. Alle folgenden Produktionsschritte sind **geplant**. Vor jedem nächsten Schritt muss die vorangegangene Prüfung bestanden sein. Vor dem Import per docker inspect den Mount für /var/lib/mysql am Kandidaten prüfen. Er muss dem neuen Volume entsprechen und sich vom Volume der laufenden Quelle unterscheiden. Bei Namenskollision oder unklarer Zuordnung abbrechen. Eine kontrollierte Übertragung in ein frisches verschlüsseltes Volume vermeidet In-place-DDL und Hintergrundverschlüsselung auf dem einzigen produktiven Datenstand.
+
+1. **Release festlegen.** Claude meldet den vollständigen Frontend-Stand. Integrationsverantwortliche prüfen `git fetch origin`, `git branch -avv`, `git log --oneline --graph --all` und die Diffs der vereinbarten SHAs. Erst nach Freigabe gemeinsamen Integrations-PR erstellen. Kandidatenimages aus dem gemeinsamen SHA bauen, mit getrenntem Compose-Projekt und synthetischer DB starten, Backend-Suite und Migrationstest wiederholen. Browser- und KAN-47-Probe gegen diesen Stand durchführen. Bei Konflikten, fehlenden Funktionen oder fehlgeschlagener Probe kein Produktionsfenster eröffnen.
+2. **Wartungsfenster und Schlüssel vorbereiten.** Verantwortliche für DB, Schlüssel-Escrow, Tailnet und Rückkehr benennen. Image-IDs aus laufenden Containern mit `docker inspect -f '{{.Image}}' NAME` sichern und mit `docker image tag ID pivault-rollback-SERVICE:pre-cutover` lokal schützen. Alt-Konfiguration samt .env privat auf verschlüsseltem Medium sichern. Platz für Altvolume, neues Volume und Backup prüfen. Bootänderung ggf. in gesondertem Schritt vor DB-Übernahme vollständig abnehmen.
+3. **Schlüssel bereitstellen.** Unter administrativer Kontrolle privaten Ordner auf separat entsperrtem Medium anlegen (0700). Neuen Schlüssel einmalig mit noclobber erzeugen:
+
+```bash
+( set -eC; umask 077; { printf '1;'; openssl rand -hex 32; } > "$PIVAULT_DB_KEY" )
+```
+
+   Auf einem nativen Linux-Dateisystem Eigentümer auf den tatsächlichen Container-mysql-UID setzen (im geprüften Image 999), Modus 0400. Nur die Datei wird read-only gemountet. Vor Freigabe zweiten verschlüsselten Offline-Datenträger mit derselben Schlüsseldatei, Plugin-Konfiguration, Image-Digest und Volumezuordnung anlegen und Wiederherstellung mit dieser Kopie testen. Entsperrmaterial getrennt verwahren. Schlüssel und DB gemeinsam auf der gestohlenen SD-Karte bieten kaum Schutz vor Offline-Lesen. Nach einem Stromausfall muss ein berechtigter Betreiber den Schlüssel bereitstellen, bevor die DB startet. Ein bereits gestarteter Prozess kann auf entschlüsselte Daten zugreifen. Schlüsseldatei und Container-Env gehören nicht in Logs oder Tickets.
+
+4. **Schreiben sperren und Quelle sichern.** Alle anderen Writer ausschließen. `docker compose stop frontend backend`. Verschlüsseltes Backupmedium mit lsblk und mountpoint prüfen. `bash scripts/backup.sh /mnt/pivault-backup`. Für den exakt identifizierten neuen Dump im Backup-Verzeichnis `sha256sum -c DATEI.sql.gz.sha256` und `gzip -t DATEI.sql.gz` ausführen. Bei Fehler Altanwendung nur auf dem alten Schema wieder starten, sobald der bisherige Zugangsweg sicher nutzbar ist.
+5. **Kandidat als Wiederherstellungsprobe.** Frischen eindeutigen Volume-Namen setzen, mit `docker volume inspect "$PIVAULT_ENCRYPTED_VOLUME"` sicherstellen, dass dieser Name noch unbenutzt ist, anschließend `docker volume create "$PIVAULT_ENCRYPTED_VOLUME"`. Absoluten Schlüsselpfad und Volume-Namen exportieren. Separates Projekt für die Kandidaten-DB verwenden. Die produktive Quelle bleibt für den Vergleich verfügbar. Beispiel für eine interaktive Bash-Sitzung im Projekt:
+
+```bash
+candidate=(docker compose -p pivault-cutover -f compose.yaml -f infra/compose.encrypted.yaml)
+"${candidate[@]}" config -q
+"${candidate[@]}" up -d --wait --no-deps database
+dbsql() {
+  "$@" exec -T database sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -NBu root "$MARIADB_DATABASE"'
+}
+# DUMP ist der absolute Pfad des oben verifizierten Einzeldumps.
+( set -o pipefail; gzip -dc "$DUMP" | dbsql "${candidate[@]}" )
+```
+
+   Bei jedem SQL-Fehler abbrechen. Vor Migration gleichen Tabellenbestand, SHOW CREATE TABLE, Constraints und Daten nachweisen. Zum vollständigen Vergleich bei gesperrten Writes auf beiden Instanzen das identische `mariadb-dump --skip-comments --order-by-primary --routines --triggers` über den Container-Rootzugang ausführen und die Streams per SHA-256 vergleichen (pipefail). Unterschied untersuchen, bevor die Quelle abgelöst wird. Für zusätzliche Konten/Grants oder Events außerhalb des PiVault-Schemas gesonderten Export und Restore vorsehen.
+6. **Migration nur auf dem geprüften Kandidaten.** Zuerst produktive Quelle und Kandidat prüfen. Bei altem Schema muss die folgende Abfrage dreimal 0 liefern. Tabellen-/Spaltentypen sowie Schlüsselbundle-Felder anhand von 001 und database/schema.sql vergleichen. Bei alten Bundles oder Einträgen Übernahme abbrechen.
+
+```bash
+query='SELECT (SELECT COUNT(*) FROM vaults),(SELECT COUNT(*) FROM vault_entries),(SELECT COUNT(*) FROM users WHERE master_kdf_salt IS NOT NULL);'
+echo "$query" | dbsql docker compose
+echo "$query" | dbsql "${candidate[@]}"
+dbsql "${candidate[@]}" < database/migrations/002_uuid_ids_revision.sql
+```
+
+   Neue UUID-Typen und Constraints prüfen. Bereits migrierten Zustand gesondert bewerten. Nach Migration jeden erwarteten InnoDB-Tablespace dem aktuellen Schlüssel zuordnen, fehlende Zeilen als Fehler werten:
+
+```sql
+SELECT t.TABLE_NAME, e.CURRENT_KEY_VERSION
+FROM information_schema.TABLES t
+LEFT JOIN information_schema.INNODB_TABLESPACES_ENCRYPTION e
+  ON e.NAME = CONCAT(t.TABLE_SCHEMA,'/',t.TABLE_NAME)
+WHERE t.TABLE_SCHEMA = DATABASE() AND t.ENGINE='InnoDB';
+SELECT @@innodb_encrypt_tables, @@innodb_encrypt_log, @@encrypt_tmp_files,
+       @@innodb_encrypt_temporary_tables, @@aria_encrypt_tables, @@log_bin, @@encrypt_binlog;
+```
+
+   Jede Anwendungstabelle benötigt eine positive Version. Der logische Import erzeugt gespeicherte Anwendungsdaten unter Verschlüsselung neu. Externe Tabelle, explizite ENCRYPTED=NO-Klausel, fehlende Metadaten oder nicht unterstützte Engine vor Umschaltung klären. Die alte SD-Kopie und logische Backups enthalten weiterhin schutzbedürftige Daten.
+7. **Ein einziger DB-Schreiber.** Kandidaten-DB sauber mit `"${candidate[@]}" stop database` beenden, alte produktive DB mit `docker compose stop database` stoppen. Kein paralleler Zugriff zweier Server auf dasselbe Volume. Für das Produktionsprojekt den vorbereiteten Stand einsetzen:
+
+```bash
+export COMPOSE_PROJECT_NAME=pivault
+export COMPOSE_FILE=compose.yaml:infra/compose.encrypted.yaml:infra/compose.tailnet.yaml
+# TAILNET_FQDN, PIVAULT_ENCRYPTED_VOLUME und PIVAULT_DB_KEY müssen gesetzt sein.
+docker compose config -q
+docker compose up -d --wait --no-deps database
+docker compose up -d --wait --build --no-deps backend
+docker compose up -d --wait --build --no-deps frontend
+docker compose ps
+docker compose exec -T backend sh -c 'test "$COOKIE_SECURE" = true'
+```
+
+   Volumezuordnung per docker inspect prüfen. Nur 127.0.0.1:8080 darf veröffentlicht sein. Die gemeinsame Betriebs-Konfiguration mit diesen Variablen auch für spätere Neustarts, Backups und Wartungsbefehle hinterlegen. Ein Compose-Aufruf mit alleiniger Basisdatei könnte die alte DB wieder einbinden.
+8. **HTTPS auf Produktion umschalten.** Bestehenden Laborstatus dokumentieren. Gemeinsam freigegebene Route mit `tailscale serve --bg --https=443 http://127.0.0.1:8080` setzen. Serve- und Funnel-Status, externe Zertifikatsprüfung, Healthchecks und die Browserprüfungen oben wiederholen. Zweitgerät und Nicht-Tailnet/LAN-Proben protokollieren. Für KAN-47 mit frischem synthetischem Konto Eintrag anlegen, erneut entsperren, bearbeiten und löschen. Netzwerkrequests und DB-Felder gemeinsam auf erwartetes Chiffretextformat und Abwesenheit des synthetischen Klartexts prüfen. Keine Schlüssel oder Sitzungstokens aufzeichnen. Bei Erfolg SHA, Images, Schema, Schlüssel-ID, Zeitpunkt und Verantwortliche protokollieren und reguläre Zugriffe freigeben.
+
+**Rollback vor allgemeiner Schreibfreigabe:** Neue Route gezielt entfernen bzw. vorherige Laborroute wiederherstellen, alle neuen Anwendungscontainer und die neue DB stoppen. Zum alten Compose-Projekt, ursprünglichem Volume, gesicherter Env und den gesicherten Images zurückkehren. Ein kleines lokales Compose-Override kann die rollback-Tags für frontend und backend setzen. Mit `docker compose -p pivault -f compose.yaml -f ROLLBACK.yaml up --no-build -d --wait` starten. Volumenamen vor dem Start mit config prüfen. Alten ungesicherten HTTP-Zugang für reale Konten gesperrt halten. Bei defektem Altvolume Vorab-Dump in ein weiteres frisches Volume restaurieren. Nach Freigabe echter Schreibzugriffe beide Datenstände sichern und Differenzen abstimmen, bevor ein älterer Stand aktiviert wird. Ein Git-Rollback stellt weder den Datenbestand noch die alten Schlüssel wieder her.
+
+GO für die gemeinsame Branch-Integration. Die dokumentierten Laborbefunde sind die Ausgangsbasis für die integrierte Browserprüfung und KAN-47. Produktive Migration, Schlüsselumstellung, restriktive .env-Rechte und Memory-Controller sind für das freizugebende Wartungsfenster vorgesehen. Ein sofortiger produktiver Cutover und die allgemeine Benutzerfreigabe bleiben gesperrt.
