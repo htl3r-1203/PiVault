@@ -171,7 +171,7 @@ describe('EncryptedVaultRepository', () => {
 
     // Server liefert immer denselben Cursor: keine Endlosschleife
     const stuck = { ...fake.api, listEntries: async () => ({ items: [], next_cursor: '11111111-1111-4111-8111-111111111111' }) }
-    const repo2 = createEncryptedVaultRepository(stuck)
+    const repo2 = createEncryptedVaultRepository(stuck, () => {})
     await expect(repo2.load(session)).resolves.toMatchObject({ entries: [] })
   })
 
@@ -275,6 +275,30 @@ describe('EncryptedVaultRepository', () => {
       lock()
       const count = fake.requests.length
       await expect(repo.createEntry(session, draft(vault.id))).rejects.toBeInstanceOf(VaultLockedError)
+      expect(fake.requests.length).toBe(count)
+    })
+
+    it('gesperrt: keine Operation erreicht die API, auch nicht lesend', async () => {
+      const { session, repo, lock, fake } = await setup()
+      const vault = await repo.createVault(session, { name: 'T', description: '' })
+      const entry = await repo.createEntry(session, draft(vault.id))
+      lock()
+      const count = fake.requests.length
+      const attempts: Array<[string, () => Promise<unknown>]> = [
+        ['load', () => repo.load(session)],
+        ['getVault', () => repo.getVault(session, vault.id)],
+        ['getEntry', () => repo.getEntry(session, entry.id)],
+        ['createVault', () => repo.createVault(session, { name: 'Neu', description: '' })],
+        ['updateVault', () => repo.updateVault(session, vault, { name: 'Neu', description: '' })],
+        ['deleteVault', () => repo.deleteVault(session, vault)],
+        ['createEntry', () => repo.createEntry(session, draft(vault.id))],
+        ['updateEntry', () => repo.updateEntry(session, entry, draft(vault.id, { name: 'Neu' }))],
+        ['setFavorite', () => repo.setFavorite(session, entry, true)],
+        ['deleteEntry', () => repo.deleteEntry(session, entry)],
+      ]
+      for (const [name, attempt] of attempts) {
+        await expect(attempt(), name).rejects.toBeInstanceOf(VaultLockedError)
+      }
       expect(fake.requests.length).toBe(count)
     })
 

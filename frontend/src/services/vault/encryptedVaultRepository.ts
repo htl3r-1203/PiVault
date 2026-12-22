@@ -38,7 +38,7 @@ import { ApiError } from '@/services/api'
 import type { DamagedEntry, EntryDraft, Vault, VaultDraft, VaultEntry } from '@/types/vault'
 import type { KeySession } from './keyManager'
 import { VaultLockedError } from './keyManager'
-import { vaultApi as defaultApi, type EntryDto, type VaultApi, type VaultDto } from './vaultApi'
+import type { EntryDto, VaultApi, VaultDto } from './vaultApi'
 import { VaultError, type VaultRepository, type VaultSnapshot } from './vaultRepository'
 
 const MAX_VAULT_NAME_BYTES = 1024 // VARBINARY(1024)
@@ -140,9 +140,13 @@ function toVaultError(error: unknown, subject: 'Eintrag' | 'Tresor', action: 'sa
 }
 
 // ------------------------------------------------------------------ Repository
+/**
+ * `assertCurrent` ist Pflicht: Jede Operation prüft vor der ersten Anfrage und nach jedem asynchronen Schritt,
+ * dass die KeySession noch gilt (Tresor entsperrt, keine Sperre seit Beginn). Gesperrt geht nichts an die API.
+ */
 export function createEncryptedVaultRepository(
-  api: VaultApi = defaultApi,
-  assertCurrent: (session: KeySession) => void = () => {},
+  api: VaultApi,
+  assertCurrent: (session: KeySession) => void,
 ): VaultRepository {
   async function decryptVault(session: KeySession, dto: VaultDto): Promise<Vault> {
     const base = { id: dto.id, revision: dto.revision }
@@ -248,6 +252,7 @@ export function createEncryptedVaultRepository(
 
   async function writeEntry(session: KeySession, entry: VaultEntry, draft: EntryDraft, favorite: boolean) {
     try {
+      assertCurrent(session)
       const body = await entryBody(session, entry.id, draft, favorite)
       assertCurrent(session)
       const dto = await api.updateEntry(entry.id, { ...body, vault_id: draft.vaultId, revision: entry.revision })
@@ -260,6 +265,7 @@ export function createEncryptedVaultRepository(
   return {
     async load(session): Promise<VaultSnapshot> {
       try {
+        assertCurrent(session)
         const vaultDtos = await api.listVaults()
         assertCurrent(session)
         const vaults = await Promise.all(vaultDtos.map((dto) => decryptVault(session, dto)))
@@ -294,6 +300,7 @@ export function createEncryptedVaultRepository(
 
     async createVault(session, draft) {
       try {
+        assertCurrent(session)
         const id = generateUuid()
         const { body, plain } = await vaultBody(session, id, draft)
         assertCurrent(session)
@@ -307,6 +314,7 @@ export function createEncryptedVaultRepository(
 
     async updateVault(session, vault, draft) {
       try {
+        assertCurrent(session)
         const { body, plain } = await vaultBody(session, vault.id, draft)
         assertCurrent(session)
         const dto = await api.updateVault(vault.id, { ...body, revision: vault.revision })
@@ -328,6 +336,7 @@ export function createEncryptedVaultRepository(
 
     async getVault(session, id) {
       try {
+        assertCurrent(session)
         const dto = await api.getVault(id)
         assertCurrent(session)
         return await decryptVault(session, dto)
@@ -339,6 +348,7 @@ export function createEncryptedVaultRepository(
 
     async createEntry(session, draft) {
       try {
+        assertCurrent(session)
         const id = generateUuid()
         const body = await entryBody(session, id, draft, false)
         assertCurrent(session)
@@ -377,6 +387,7 @@ export function createEncryptedVaultRepository(
 
     async getEntry(session, id) {
       try {
+        assertCurrent(session)
         const dto = await api.getEntry(id)
         assertCurrent(session)
         const entry = await decryptEntry(session, dto)
