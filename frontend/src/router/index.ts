@@ -6,40 +6,18 @@ declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
     guestOnly?: boolean
-    /** Welche Einträge das Dashboard zeigt */
+    /** Welche Einträge die Eintragsverwaltung zeigt */
     scope?: 'all' | 'favorites'
   }
 }
 
-// Routen, die auf derselben Seite (Landingpage) liegen: Startseite und die beiden Dialoge
-const DIALOG_ROUTES = ['landing', 'login', 'register']
-
-// Die Landingpage ist der Einstieg und wird sofort geladen. Alles andere (Anmeldung, Dashboard,
-// Einstellungen) wird erst bei Bedarf nachgeladen, damit das Start-Bundle klein bleibt.
+// Die Startseite wird sofort geladen. Alles andere (Anmeldung, Dashboard, Einstellungen) wird erst bei Bedarf nachgeladen, damit das Start-Bundle klein bleibt.
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
-    {
-      // Startseite. Anmeldung und Registrierung sind Kind-Routen: Sie rendern als Dialog über der Landingpage
-      // (LandingView enthält dafür ein <RouterView />), eigene URLs bleiben erhalten.
-      path: '/',
-      name: 'landing',
-      component: LandingView,
-      children: [
-        {
-          path: 'login',
-          name: 'login',
-          component: () => import('../views/LoginView.vue'),
-          meta: { guestOnly: true },
-        },
-        {
-          path: 'register',
-          name: 'register',
-          component: () => import('../views/RegisterView.vue'),
-          meta: { guestOnly: true },
-        },
-      ],
-    },
+    { path: '/', name: 'landing', component: LandingView },
+    { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { guestOnly: true } },
+    { path: '/register', name: 'register', component: () => import('../views/RegisterView.vue'), meta: { guestOnly: true } },
     {
       // Geschützter Bereich mit Sidebar; alle Kindrouten benötigen eine Session.
       // Der Pfad "/app" ist nur ein interner Platzhalter für das Layout (die Kinder haben absolute Pfade wie
@@ -49,9 +27,12 @@ const router = createRouter({
       meta: { requiresAuth: true },
       children: [
         { path: '', redirect: { name: 'dashboard' } },
+        // Persönliche Übersicht (Zähler, zuletzt bearbeitet, Tresore)
+        { path: '/dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue') },
+        // Passwortverwaltung im Drei-Spalten-Layout (Liste + Detail); "scope" wählt die angezeigten Einträge
         {
-          path: '/dashboard',
-          name: 'dashboard',
+          path: '/entries',
+          name: 'entries',
           component: () => import('../views/HomeView.vue'),
           meta: { scope: 'all' },
         },
@@ -65,21 +46,14 @@ const router = createRouter({
         { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
       ],
     },
-    // Der Passwortgenerator ist Teil des Eintragsformulars; alte Lesezeichen auf /generator führen zum Dashboard
-    { path: '/generator', redirect: { name: 'dashboard' } },
+    // Der Passwortgenerator ist Teil des Eintragsformulars; alte Lesezeichen auf /generator führen zu den Einträgen
+    { path: '/generator', redirect: { name: 'entries' } },
     // Unbekannte Pfade führen zur öffentlichen Startseite (kein Redirect-Loop: "/" ist immer erreichbar)
     { path: '/:pathMatch(.*)*', redirect: { name: 'landing' } },
   ],
   scrollBehavior(to, from, savedPosition) {
-    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    // 64 px Versatz für den Sticky-Header der Landingpage
-    if (to.hash) return { el: to.hash, top: 64, behavior: smooth ? 'smooth' : 'auto' }
     if (savedPosition) return savedPosition
-    // Öffnen/Schließen des Anmelde-Dialogs: Die Startseite dahinter bleibt an ihrer Scrollposition
-    if (!to.hash && to.name !== from.name && DIALOG_ROUTES.includes(String(to.name)) && DIALOG_ROUTES.includes(String(from.name))) {
-      return false
-    }
-    // Reine Query-Änderungen (z. B. Tresor-Filter im Dashboard) behalten die Scrollposition
+    // Reine Query-Änderungen (z. B. Tresor-Filter in der Eintragsliste) behalten die Scrollposition
     if (to.path === from.path && to.hash === from.hash) return false
     return { top: 0 }
   },

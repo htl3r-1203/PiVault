@@ -21,6 +21,10 @@ defineProps<{ title: string; subtitle?: string }>()
   gap: var(--space-4);
 }
 
+.page-header h1 {
+  font-size: 1.35rem;
+}
+
 .page-header__sub {
   margin-top: var(--space-1);
   color: var(--text-muted);

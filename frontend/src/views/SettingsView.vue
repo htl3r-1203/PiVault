@@ -48,7 +48,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
   <div class="page">
     <PageHeader title="Einstellungen" />
 
-    <section class="card section" aria-labelledby="set-user">
+    <section class="section" aria-labelledby="set-user">
       <h2 id="set-user">Benutzerinformationen</h2>
       <dl v-if="authState.user" class="info">
         <div><dt>Benutzername</dt><dd>{{ authState.user.username }}</dd></div>
@@ -57,7 +57,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
           <dt>E-Mail-Adresse</dt>
           <dd>
             {{ authState.user.email }}
-            <span class="badge" :class="authState.user.email_verified ? 'badge--accent' : 'badge--warning'">
+            <span class="status status--line" :class="authState.user.email_verified ? 'status--ok' : 'status--warn'">
               {{ authState.user.email_verified ? 'Bestätigt' : 'Nicht bestätigt' }}
             </span>
           </dd>
@@ -66,7 +66,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
           <dt>Server</dt>
           <dd role="status">
             <template v-if="backendStatus === 'checking'">wird geprüft …</template>
-            <span v-else class="badge" :class="backendStatus === 'ok' ? 'badge--accent' : 'badge--danger'">
+            <span v-else class="status" :class="backendStatus === 'ok' ? 'status--ok' : 'status--error'">
               {{ backendStatus === 'ok' ? 'Erreichbar' : 'Nicht erreichbar' }}
             </span>
           </dd>
@@ -74,7 +74,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
       </dl>
     </section>
 
-    <section class="card section" aria-labelledby="set-design">
+    <section class="section" aria-labelledby="set-design">
       <h2 id="set-design">Design</h2>
       <fieldset class="themes">
         <legend class="field__label">Farbschema</legend>
@@ -93,23 +93,20 @@ const planned: { icon: IconName; title: string; text: string }[] = [
       <p class="field__hint">Die Auswahl wird nur in diesem Browser gespeichert.</p>
     </section>
 
-    <section class="card section" aria-labelledby="set-security">
-      <div class="section__head">
-        <h2 id="set-security">Sicherheit</h2>
-        <span class="badge badge--warning">Noch nicht verfügbar</span>
-      </div>
+    <section class="section" aria-labelledby="set-security">
+      <h2 id="set-security">Sicherheit</h2>
       <AlertBanner variant="warning">
         Die clientseitige Verschlüsselung und das Master-Passwort sind noch nicht umgesetzt. Die Tresordaten dieser
         Oberfläche sind Demo-Daten und werden nicht geschützt gespeichert.
       </AlertBanner>
       <ul class="planned">
         <li v-for="item in planned" :key="item.title" class="planned__item">
-          <span class="planned__icon"><AppIcon :name="item.icon" :size="20" /></span>
+          <AppIcon :name="item.icon" :size="18" class="planned__icon" />
           <span class="planned__text">
             <span class="planned__title">{{ item.title }}</span>
             <span class="planned__desc">{{ item.text }}</span>
           </span>
-          <button type="button" class="btn btn--sm" disabled>Noch nicht verfügbar</button>
+          <span class="planned__state">Noch nicht verfügbar</span>
         </li>
       </ul>
     </section>
@@ -127,15 +124,13 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 .section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
 }
 
-.section__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+.section h2 {
+  font-size: 0.95rem;
 }
 
 .info {
@@ -154,6 +149,27 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 .info dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.status {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.status--line {
+  display: block;
+}
+
+.status--ok {
+  color: var(--success);
+}
+
+.status--warn {
+  color: var(--warning);
+}
+
+.status--error {
+  color: var(--danger);
 }
 
 .themes {
@@ -200,30 +216,20 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 }
 
 .planned {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .planned__item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-4);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-md);
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border);
 }
 
 .planned__icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .planned__text {
@@ -235,10 +241,17 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 
 .planned__title {
   font-weight: 600;
+  font-size: 0.925rem;
 }
 
 .planned__desc {
   color: var(--text-muted);
   font-size: 0.85rem;
+}
+
+.planned__state {
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  white-space: nowrap;
 }
 </style>

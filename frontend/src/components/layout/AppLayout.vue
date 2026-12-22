@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import AppIcon from '../common/AppIcon.vue'
 import AppLogo from '../common/AppLogo.vue'
@@ -10,41 +10,49 @@ import { getSidebarCollapsed, setSidebarCollapsed } from '@/services/preferences
 const route = useRoute()
 const vault = useVault()
 
+// Desktop: gemerkter Zustand (nur UI-Präferenz). Mobil: Seitenleiste ist ein Overlay und startet geschlossen.
 const collapsed = ref(getSidebarCollapsed())
 const mobileOpen = ref(false)
-const menuButton = ref<HTMLButtonElement | null>(null)
+const openButton = ref<HTMLButtonElement | null>(null)
 const sidebar = ref<HTMLElement | null>(null)
 
-// Unter 860 px ist die Seitenleiste ein Drawer und immer ausführlich beschriftet
 const mobileQuery = window.matchMedia('(max-width: 859px)')
 const isMobile = ref(mobileQuery.matches)
+const open = computed(() => (isMobile.value ? mobileOpen.value : !collapsed.value))
+const workspace = computed(() => route.meta.scope !== undefined)
+
 function onViewportChange(event: MediaQueryListEvent) {
   isMobile.value = event.matches
-  if (!event.matches) mobileOpen.value = false
-}
-
-function toggleCollapsed() {
-  collapsed.value = !collapsed.value
-  setSidebarCollapsed(collapsed.value)
-}
-
-async function openMobile() {
-  mobileOpen.value = true
-  await nextTick()
-  sidebar.value?.querySelector<HTMLElement>('a, button')?.focus()
-}
-
-function closeMobile(restoreFocus = false) {
-  if (!mobileOpen.value) return
   mobileOpen.value = false
-  if (restoreFocus) menuButton.value?.focus()
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && mobileOpen.value) closeMobile(true)
+async function toggle() {
+  if (isMobile.value) {
+    mobileOpen.value = !mobileOpen.value
+  } else {
+    collapsed.value = !collapsed.value
+    setSidebarCollapsed(collapsed.value)
+  }
+  await nextTick()
+  // Fokus folgt dem Umschalter, damit die Tastaturbedienung nicht verloren geht
+  if (open.value) sidebar.value?.querySelector<HTMLElement>('button, a')?.focus()
+  else openButton.value?.focus()
 }
 
-watch(() => route.fullPath, () => closeMobile())
+function closeMobile() {
+  mobileOpen.value = false
+}
+
+async function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && isMobile.value && mobileOpen.value) {
+    closeMobile()
+    // Erst nach dem Neuzeichnen fokussieren: vorher ist der Inhaltsbereich noch "inert"
+    await nextTick()
+    openButton.value?.focus()
+  }
+}
+
+watch(() => route.fullPath, closeMobile)
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
@@ -58,35 +66,29 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'shell--collapsed': collapsed }">
+  <div class="shell" :class="{ 'shell--closed': !open, 'shell--mobile': isMobile }">
     <a class="skip-link" href="#main">Zum Inhalt springen</a>
-
-    <aside
-      id="sidebar"
-      ref="sidebar"
-      class="shell__sidebar"
-      :class="{ 'shell__sidebar--open': mobileOpen }"
-    >
-      <SidebarNav :collapsed="collapsed && !isMobile" @toggle="toggleCollapsed" @navigate="closeMobile()" />
+    <aside id="sidebar" ref="sidebar" class="shell__sidebar" :inert="!open" aria-label="Seitenleiste">
+      <SidebarNav @toggle="toggle" @navigate="closeMobile" />
     </aside>
-    <div v-if="mobileOpen" class="shell__scrim" aria-hidden="true" @click="closeMobile(true)" />
-
-    <div class="shell__content" :inert="mobileOpen">
-      <header class="topbar">
+    <div v-if="isMobile && mobileOpen" class="shell__scrim" aria-hidden="true" @click="toggle" />
+    <div class="shell__content" :inert="isMobile && mobileOpen">
+      <div v-if="!open || isMobile" class="shell__top">
         <button
-          ref="menuButton"
+          ref="openButton"
           type="button"
           class="btn btn--ghost btn--icon"
-          aria-label="Menü öffnen"
+          aria-label="Seitenleiste öffnen"
+          title="Seitenleiste öffnen"
           aria-controls="sidebar"
-          :aria-expanded="mobileOpen"
-          @click="openMobile"
+          aria-expanded="false"
+          @click="toggle"
         >
-          <AppIcon name="menu" />
+          <AppIcon name="panelLeft" />
         </button>
-        <AppLogo :size="28" />
-      </header>
-      <main id="main" class="shell__main" tabindex="-1">
+        <AppLogo v-if="isMobile" :size="24" />
+      </div>
+      <main id="main" class="shell__main" :class="{ 'shell__main--workspace': workspace }" tabindex="-1">
         <RouterView />
       </main>
     </div>
@@ -96,7 +98,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .shell {
   display: flex;
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
 .skip-link {
@@ -116,20 +120,25 @@ onBeforeUnmount(() => {
   top: var(--space-3);
 }
 
+/* Desktop: Die Seitenleiste verschwindet vollständig (Breite 0), der Arbeitsbereich nutzt den Platz. */
 .shell__sidebar {
-  position: sticky;
-  top: 0;
   flex: none;
   width: var(--sidebar-width);
-  height: 100vh;
-  height: 100dvh;
+  overflow: hidden;
   border-right: 1px solid var(--border);
   background: var(--bg-elevated);
-  transition: width var(--transition);
+  transition:
+    width 160ms ease,
+    visibility 0s;
 }
 
-.shell--collapsed .shell__sidebar {
-  width: var(--sidebar-width-collapsed);
+.shell--closed .shell__sidebar {
+  width: 0;
+  border-right-width: 0;
+  visibility: hidden;
+  transition:
+    width 160ms ease,
+    visibility 0s linear 160ms;
 }
 
 .shell__content {
@@ -139,68 +148,69 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
+.shell__top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+
+.shell--mobile .shell__top {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
 .shell__main {
   flex: 1;
-  width: 100%;
-  max-width: 72rem;
-  margin: 0 auto;
-  padding: var(--space-6) var(--space-6) var(--space-7);
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-5);
+}
+
+.shell__main--workspace {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
 }
 
 .shell__main:focus {
   outline: none;
 }
 
-.topbar {
-  display: none;
+/* Smartphone und kleines Tablet: Seitenleiste als Overlay über dem Inhalt */
+.shell--mobile .shell__sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 40;
+  width: min(var(--sidebar-width), 86vw);
+  box-shadow: var(--shadow-lg);
+  transform: translateX(-100%);
+  visibility: hidden;
+  transition:
+    transform 160ms ease,
+    visibility 0s linear 160ms;
 }
 
-/* Tablet und Smartphone: Sidebar als Drawer */
-@media (max-width: 859px) {
-  .shell__sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 40;
-    width: min(18rem, 86vw);
-    box-shadow: var(--shadow-lg);
-    transform: translateX(-100%);
-    visibility: hidden;
-    transition:
-      transform 200ms ease,
-      visibility 0s linear 200ms;
-  }
+.shell--mobile:not(.shell--closed) .shell__sidebar {
+  transform: none;
+  visibility: visible;
+  transition-delay: 0s;
+}
 
-  .shell--collapsed .shell__sidebar {
-    width: min(18rem, 86vw);
-  }
+.shell--mobile .shell__scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: var(--scrim);
+}
 
-  .shell__sidebar--open {
-    transform: none;
-    visibility: visible;
-    transition-delay: 0s;
-  }
+.shell--mobile .shell__main {
+  padding: var(--space-4);
+}
 
-  .shell__scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 30;
-    background: var(--scrim);
-  }
-
-  .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-2) var(--space-4);
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-elevated);
-  }
-
-  .shell__main {
-    padding: var(--space-5) var(--space-4) var(--space-6);
-  }
+.shell--mobile .shell__main--workspace {
+  padding: 0;
 }
 </style>

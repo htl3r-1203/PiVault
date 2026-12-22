@@ -1,13 +1,11 @@
 <script setup lang="ts">
-// Dashboard: Übersicht aller Einträge (Demo) mit Suche, Filtern, Detail, Formular und Löschdialog.
-import { computed, ref } from 'vue'
+// Passwortverwaltung (/entries, /favorites): Liste mit Suche und Filtern, Detail, Formular und Löschdialog.
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AlertBanner from '@/components/common/AlertBanner.vue'
 import AppIcon from '@/components/common/AppIcon.vue'
-import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
 import DemoBanner from '@/components/vault/DemoBanner.vue'
 import EntryDetail from '@/components/vault/EntryDetail.vue'
 import EntryFormDialog from '@/components/vault/EntryFormDialog.vue'
@@ -15,9 +13,7 @@ import EntryList from '@/components/vault/EntryList.vue'
 import EntryListSkeleton from '@/components/vault/EntryListSkeleton.vue'
 import EntryToolbar, { type SortMode } from '@/components/vault/EntryToolbar.vue'
 import { useVault } from '@/composables/useVault'
-import { authState } from '@/services/auth'
 import type { EntryDraft } from '@/types/vault'
-import { greeting } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -132,102 +128,133 @@ async function confirmDelete() {
   }
 }
 
+// Sprungziele aus der Übersicht: ?entry=<id> wählt einen Eintrag aus, ?new=1 öffnet das Formular.
+// Die Parameter werden danach entfernt, damit Neuladen oder Zurück das Formular nicht erneut öffnet.
+watch(
+  () => [route.query.entry, route.query.new, state.status] as const,
+  ([entry, isNew, status]) => {
+    if (status !== 'ready' || (entry === undefined && isNew === undefined)) return
+    if (typeof entry === 'string' && state.entries.some((e) => e.id === entry)) selectedId.value = entry
+    if (isNew !== undefined) openNew()
+    const query = { ...route.query }
+    delete query.entry
+    delete query.new
+    void router.replace({ query })
+  },
+  { immediate: true },
+)
+
 function resetFilters() {
   search.value = ''
   onlyFavorites.value = false
   vaultId.value = ''
 }
 
-const title = computed(() => {
-  if (favoritesOnly.value) return 'Favoriten'
-  const first = authState.user?.first_name
-  return first ? `${greeting()}, ${first}` : greeting()
-})
+const title = computed(() => (favoritesOnly.value ? 'Favoriten' : 'Alle Einträge'))
 
 const subtitle = computed(() => {
   if (state.status !== 'ready') return ''
   const n = visibleEntries.value.length
-  const noun = n === 1 ? 'Eintrag' : 'Einträge'
-  return favoritesOnly.value ? `${n} favorisierte ${noun}` : `${n} ${noun} im Demo-Tresor`
+  return `${n} ${n === 1 ? 'Eintrag' : 'Einträge'}`
 })
 </script>
 
 <template>
   <div class="home">
-    <PageHeader :title="title" :subtitle="subtitle">
-      <template #actions>
-        <button type="button" class="btn btn--primary" :disabled="state.status !== 'ready'" @click="openNew">
-          <AppIcon name="plus" :size="18" />Eintrag hinzufügen
-        </button>
-      </template>
-    </PageHeader>
-
     <DemoBanner v-if="vault.isDemo" />
     <AlertBanner v-if="actionError" variant="error">{{ actionError }}</AlertBanner>
 
-    <template v-if="state.status === 'error'">
-      <AlertBanner variant="error" title="Laden fehlgeschlagen">
-        {{ state.error }}
-        <template #action>
-          <button type="button" class="btn btn--sm" @click="vault.reload()">Erneut versuchen</button>
-        </template>
-      </AlertBanner>
-    </template>
-
-    <template v-else-if="state.status !== 'ready'">
-      <p class="sr-only" role="status">Einträge werden geladen …</p>
-      <EntryListSkeleton aria-busy="true" />
-    </template>
-
-    <template v-else>
-      <EntryToolbar
-        v-model:search="search"
-        v-model:vault-id="vaultId"
-        v-model:sort="sort"
-        v-model:only-favorites="onlyFavorites"
-        :vaults="state.vaults"
-        :show-favorites-toggle="!favoritesOnly"
-      />
-
-      <EntryList
-        v-if="visibleEntries.length"
-        :entries="visibleEntries"
-        :vault-name="vault.vaultName"
-        @open="selectedId = $event"
-        @toggle-favorite="toggleFavorite"
-      />
-
-      <EmptyState v-else-if="filtersActive" icon="search" title="Keine Treffer">
-        Zu den aktuellen Suchbegriffen und Filtern gibt es keine Einträge.
-        <template #action>
-          <button type="button" class="btn" @click="resetFilters">Filter zurücksetzen</button>
-        </template>
-      </EmptyState>
-
-      <EmptyState v-else-if="favoritesOnly" icon="star" title="Noch keine Favoriten">
-        Markiere Einträge mit dem Stern, damit sie hier erscheinen.
-      </EmptyState>
-
-      <EmptyState v-else icon="vault" title="Noch keine Einträge">
-        Lege deinen ersten Eintrag an. Im Demo-Modus gehen alle Eingaben beim Neuladen verloren.
-        <template #action>
-          <button type="button" class="btn btn--primary" @click="openNew">
-            <AppIcon name="plus" :size="18" />Eintrag hinzufügen
+    <div class="home__panes" :class="{ 'home__panes--detail': !!selected }">
+      <section class="home__list" aria-labelledby="home-title">
+        <header class="home__head">
+          <div>
+            <h1 id="home-title">{{ title }}</h1>
+            <p class="home__count">{{ subtitle }}</p>
+          </div>
+          <button type="button" class="btn btn--primary btn--sm" :disabled="state.status !== 'ready'" @click="openNew">
+            <AppIcon name="plus" :size="16" />Neuer Eintrag
           </button>
-        </template>
-      </EmptyState>
-    </template>
+        </header>
 
-    <BaseDialog :open="!!selected" :title="selected?.name ?? ''" variant="side" @close="selectedId = null">
-      <EntryDetail
-        v-if="selected"
-        :entry="selected"
-        :vault-name="vault.vaultName(selected.vaultId)"
-        @edit="openEdit"
-        @delete="askDelete"
-        @toggle-favorite="toggleFavorite(selected.id)"
-      />
-    </BaseDialog>
+        <template v-if="state.status === 'error'">
+          <div class="home__pad">
+            <AlertBanner variant="error" title="Laden fehlgeschlagen">
+              {{ state.error }}
+              <template #action>
+                <button type="button" class="btn btn--sm" @click="vault.reload()">Erneut versuchen</button>
+              </template>
+            </AlertBanner>
+          </div>
+        </template>
+
+        <template v-else-if="state.status !== 'ready'">
+          <p class="sr-only" role="status">Einträge werden geladen …</p>
+          <EntryListSkeleton aria-busy="true" />
+        </template>
+
+        <template v-else>
+          <EntryToolbar
+            v-model:search="search"
+            v-model:vault-id="vaultId"
+            v-model:sort="sort"
+            v-model:only-favorites="onlyFavorites"
+            :vaults="state.vaults"
+            :show-favorites-toggle="!favoritesOnly"
+          />
+
+          <div class="home__scroll">
+            <EntryList
+              v-if="visibleEntries.length"
+              :entries="visibleEntries"
+              :vault-name="vault.vaultName"
+              :selected-id="selectedId"
+              @open="selectedId = $event"
+              @toggle-favorite="toggleFavorite"
+            />
+
+            <EmptyState v-else-if="filtersActive" icon="search" title="Keine Treffer">
+              Zu den aktuellen Suchbegriffen und Filtern gibt es keine Einträge.
+              <template #action>
+                <button type="button" class="btn" @click="resetFilters">Filter zurücksetzen</button>
+              </template>
+            </EmptyState>
+
+            <EmptyState v-else-if="favoritesOnly" icon="star" title="Noch keine Favoriten">
+              Markiere Einträge mit dem Stern, damit sie hier erscheinen.
+            </EmptyState>
+
+            <EmptyState v-else icon="vault" title="Noch keine Einträge">
+              Lege deinen ersten Eintrag an. Im Demo-Modus gehen alle Eingaben beim Neuladen verloren.
+              <template #action>
+                <button type="button" class="btn btn--primary" @click="openNew">
+                  <AppIcon name="plus" :size="18" />Eintrag hinzufügen
+                </button>
+              </template>
+            </EmptyState>
+          </div>
+        </template>
+      </section>
+
+      <section class="home__detail" aria-label="Eintragsdetails">
+        <template v-if="selected">
+          <header class="home__detail-head">
+            <button type="button" class="btn btn--ghost btn--sm home__back" @click="selectedId = null">
+              <AppIcon name="chevronLeft" :size="16" />Zur Liste
+            </button>
+            <h2>{{ selected.name }}</h2>
+          </header>
+          <EntryDetail
+            :key="selected.id"
+            :entry="selected"
+            :vault-name="vault.vaultName(selected.vaultId)"
+            @edit="openEdit"
+            @delete="askDelete"
+            @toggle-favorite="toggleFavorite(selected.id)"
+          />
+        </template>
+        <p v-else class="home__placeholder">Wähle links einen Eintrag aus, um die Details zu sehen.</p>
+      </section>
+    </div>
 
     <EntryFormDialog
       :open="formOpen"
@@ -258,7 +285,112 @@ const subtitle = computed(() => {
 <style scoped>
 .home {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: var(--space-5);
+  min-height: 0;
+}
+
+.home > :is(.alert) {
+  margin: var(--space-2) var(--space-4) 0;
+}
+
+.home__panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.home__list {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: clamp(18rem, 30vw, 26rem);
+  min-height: 0;
+  border-right: 1px solid var(--border);
+}
+
+.home__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.home__head h1 {
+  font-size: 1.05rem;
+}
+
+.home__count {
+  color: var(--text-faint);
+  font-size: 0.8rem;
+}
+
+.home__pad {
+  padding: var(--space-3) var(--space-4);
+}
+
+.home__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+.home__detail {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-5);
+  overflow-y: auto;
+}
+
+.home__detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.home__detail-head h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 1.25rem;
+}
+
+.home__back {
+  display: none;
+}
+
+.home__placeholder {
+  color: var(--text-faint);
+}
+
+/* Mobil: Liste und Detail sind getrennte Ansichten */
+@media (max-width: 859px) {
+  .home__list {
+    width: 100%;
+    border-right: 0;
+  }
+
+  .home__detail {
+    display: none;
+    padding: var(--space-4);
+  }
+
+  .home__panes--detail .home__list {
+    display: none;
+  }
+
+  .home__panes--detail .home__detail {
+    display: block;
+  }
+
+  .home__back {
+    display: inline-flex;
+  }
+
+  .home__placeholder {
+    display: none;
+  }
 }
 </style>

@@ -59,7 +59,8 @@ const sortId = useId()
 .toolbar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3);
 }
 
 .toolbar__search {
@@ -76,37 +77,33 @@ const sortId = useId()
 }
 
 .toolbar__input {
-  min-height: 2.9rem;
-  padding-left: 2.5rem;
+  padding-left: 2.25rem;
 }
 
 .toolbar__filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-4);
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .toolbar__filter {
   display: flex;
+  flex: 1 1 8rem;
   flex-direction: column;
-  gap: var(--space-1);
-  min-width: 11rem;
 }
 
 .toolbar__label {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-muted);
+  /* Sichtbar bleibt nur das Auswahlfeld; das Label dient Screenreadern */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .toolbar__check {
-  min-height: 2.6rem;
-}
-
-@media (max-width: 560px) {
-  .toolbar__filter {
-    flex: 1 1 100%;
-  }
+  min-height: 2rem;
+  font-size: 0.85rem;
 }
 </style>

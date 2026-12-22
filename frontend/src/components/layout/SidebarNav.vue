@@ -6,9 +6,7 @@ import AppLogo from '../common/AppLogo.vue'
 import type { IconName } from '../common/icons'
 import { useVault } from '@/composables/useVault'
 import { authState, logout } from '@/services/auth'
-import { initialOf } from '@/utils/format'
 
-defineProps<{ collapsed: boolean }>()
 const emit = defineEmits<{ toggle: []; navigate: [] }>()
 
 const router = useRouter()
@@ -25,14 +23,15 @@ interface NavItem {
 const items = computed<NavItem[]>(() => {
   const ready = vault.state.status === 'ready'
   return [
-    { name: 'dashboard', label: 'Alle Einträge', icon: 'list', count: ready ? vault.state.entries.length : undefined },
+    { name: 'dashboard', label: 'Übersicht', icon: 'home' },
+    { name: 'entries', label: 'Alle Einträge', icon: 'list', count: ready ? vault.state.entries.length : undefined },
     {
       name: 'favorites',
       label: 'Favoriten',
       icon: 'star',
       count: ready ? vault.state.entries.filter((e) => e.favorite).length : undefined,
     },
-    { name: 'vaults', label: 'Tresore', icon: 'vault' },
+    { name: 'vaults', label: 'Tresore', icon: 'vault', count: ready ? vault.state.vaults.length : undefined },
     { name: 'settings', label: 'Einstellungen', icon: 'settings' },
   ]
 })
@@ -54,9 +53,20 @@ async function signOut() {
 </script>
 
 <template>
-  <div class="nav" :class="{ 'nav--collapsed': collapsed }">
+  <div class="nav">
     <div class="nav__brand">
-      <AppLogo :show-name="!collapsed" />
+      <AppLogo :size="26" />
+      <button
+        type="button"
+        class="btn btn--ghost btn--icon nav__toggle"
+        aria-label="Seitenleiste schließen"
+        title="Seitenleiste schließen"
+        aria-controls="sidebar"
+        aria-expanded="true"
+        @click="emit('toggle')"
+      >
+        <AppIcon name="panelLeft" />
+      </button>
     </div>
 
     <nav class="nav__main" aria-label="Hauptnavigation">
@@ -67,45 +77,24 @@ async function signOut() {
             class="nav__link"
             active-class=""
             exact-active-class="nav__link--active"
-            :title="collapsed ? item.label : undefined"
             @click="emit('navigate')"
           >
-            <AppIcon :name="item.icon" />
-            <span class="nav__label" :class="{ 'sr-only': collapsed }">{{ item.label }}</span>
-            <span v-if="item.count !== undefined && !collapsed" class="nav__count">{{ item.count }}</span>
+            <AppIcon :name="item.icon" :size="18" />
+            <span class="nav__label">{{ item.label }}</span>
+            <span v-if="item.count !== undefined" class="nav__count">{{ item.count }}</span>
           </RouterLink>
         </li>
       </ul>
     </nav>
 
     <div class="nav__footer">
-      <div v-if="authState.user" class="nav__user" :title="collapsed ? displayName : undefined">
-        <span class="nav__avatar" aria-hidden="true">{{ initialOf(displayName) }}</span>
-        <span v-if="!collapsed" class="nav__user-text">
-          <span class="nav__user-name">{{ displayName }}</span>
-          <span class="nav__user-sub">@{{ authState.user.username }}</span>
-        </span>
-      </div>
-      <button
-        type="button"
-        class="nav__link nav__button"
-        :disabled="signingOut"
-        :title="collapsed ? 'Abmelden' : undefined"
-        @click="signOut"
-      >
-        <AppIcon name="logout" />
-        <span class="nav__label" :class="{ 'sr-only': collapsed }">Abmelden</span>
-      </button>
-      <button
-        type="button"
-        class="nav__link nav__button nav__collapse"
-        :aria-label="collapsed ? 'Seitenleiste ausklappen' : 'Seitenleiste einklappen'"
-        :aria-expanded="!collapsed"
-        :title="collapsed ? 'Seitenleiste ausklappen' : undefined"
-        @click="emit('toggle')"
-      >
-        <AppIcon :name="collapsed ? 'chevronRight' : 'chevronLeft'" />
-        <span v-if="!collapsed" class="nav__label">Einklappen</span>
+      <p v-if="authState.user" class="nav__user" :title="displayName">
+        <span class="nav__user-name">{{ displayName }}</span>
+        <span class="nav__user-sub">@{{ authState.user.username }}</span>
+      </p>
+      <button type="button" class="nav__link nav__button" :disabled="signingOut" @click="signOut">
+        <AppIcon name="logout" :size="18" />
+        <span class="nav__label">Abmelden</span>
       </button>
     </div>
   </div>
@@ -115,32 +104,29 @@ async function signOut() {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  width: var(--sidebar-width);
   height: 100%;
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-2);
 }
 
 .nav__brand {
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  min-height: 2.5rem;
-}
-
-.nav--collapsed .nav__brand {
   display: flex;
-  justify-content: center;
-  padding-inline: 0;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 2.5rem;
+  padding: 0 var(--space-1) 0 var(--space-2);
 }
 
 .nav__main {
   flex: 1;
-  min-height: 0;
+  margin-top: var(--space-3);
   overflow-y: auto;
 }
 
 .nav__main ul {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 2px;
 }
 
 .nav__link {
@@ -148,99 +134,53 @@ async function signOut() {
   align-items: center;
   gap: var(--space-3);
   width: 100%;
-  min-height: 2.6rem;
-  padding: 0 var(--space-3);
+  min-height: 2.25rem;
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
-  font-weight: 500;
-  font-size: 0.95rem;
+  font-size: 0.9rem;
   text-align: left;
   text-decoration: none;
-  transition:
-    background var(--transition),
-    color var(--transition);
 }
 
 .nav__link:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: var(--surface-hover);
   color: var(--text);
 }
 
 .nav__link--active,
 .nav__link--active:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.nav--collapsed .nav__link {
-  justify-content: center;
-  padding: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
 }
 
 .nav__label {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .nav__count {
-  padding: 0 0.5rem;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-muted);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.4rem;
-}
-
-.nav__link--active .nav__count {
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .nav__footer {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding-top: var(--space-3);
+  padding-top: var(--space-2);
   border-top: 1px solid var(--border);
 }
 
 .nav__user {
   display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-2) var(--space-3);
-}
-
-.nav--collapsed .nav__user {
-  justify-content: center;
-  padding-inline: 0;
-}
-
-.nav__avatar {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 2.1rem;
-  height: 2.1rem;
-  border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 700;
-  font-size: 0.9rem;
-}
-
-.nav__user-text {
-  display: flex;
   flex-direction: column;
+  padding: var(--space-1) var(--space-2);
   min-width: 0;
-  line-height: 1.3;
+  font-size: 0.85rem;
 }
 
 .nav__user-name,
@@ -250,25 +190,8 @@ async function signOut() {
   white-space: nowrap;
 }
 
-.nav__user-name {
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-
 .nav__user-sub {
-  font-size: 0.78rem;
   color: var(--text-faint);
-}
-
-.nav__button:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-}
-
-/* Einklappen gibt es nur auf großen Bildschirmen; mobil ist die Leiste ein Drawer */
-@media (max-width: 859px) {
-  .nav__collapse {
-    display: none;
-  }
+  font-size: 0.8rem;
 }
 </style>

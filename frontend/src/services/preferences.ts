@@ -25,7 +25,7 @@ function write(key: string, value: string) {
   }
 }
 
-export const themeState = reactive<{ preference: ThemePreference }>({ preference: 'dark' })
+export const themeState = reactive<{ preference: ThemePreference }>({ preference: 'system' })
 
 function resolveTheme(preference: ThemePreference): 'dark' | 'light' {
   if (preference === 'system') {
