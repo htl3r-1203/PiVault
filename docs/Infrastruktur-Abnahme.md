@@ -146,7 +146,15 @@ Nach dem Boot `cat /sys/fs/cgroup/cgroup.controllers` und `docker info` prüfen.
 
 ## Kontrollierter gemeinsamer Cutover
 
-Teamentscheidung: KAN-41 wird vor der finalen Endabnahme produktiv eingerichtet. Die .env erhält 0640, eine geprüfte Schlüsselkopie wird getrennt und sicher hinterlegt. Das kontrollierte Abnahme-Deployment ist auf das Team und synthetische Testvorgänge beschränkt. Allgemeine Benutzerzugriffe bleiben bis zur bestandenen Endabnahme einschließlich KAN-47 gesperrt. Alle folgenden Produktionsschritte sind **geplant**. Vor jedem nächsten Schritt muss die vorangegangene Prüfung bestanden sein. Vor dem Import per docker inspect den Mount für /var/lib/mysql am Kandidaten prüfen. Er muss dem neuen Volume entsprechen und sich vom Volume der laufenden Quelle unterscheiden. Bei Namenskollision oder unklarer Zuordnung abbrechen. Eine kontrollierte Übertragung in ein frisches verschlüsseltes Volume vermeidet In-place-DDL und Hintergrundverschlüsselung auf dem einzigen produktiven Datenstand.
+Teamentscheidung: KAN-41 wird vor der Endabnahme produktiv eingerichtet. Die .env erhält 0640, eine geprüfte Schlüsselkopie wird getrennt und sicher hinterlegt.
+
+Die Freigabe läuft in drei Stufen, die in allen Projektdokumenten gleich heißen:
+
+1. **Laborprüfung:** isolierter Stack (eigenes Compose-Projekt, eigene Env, eigenes Volume), ausschließlich synthetische Daten, keine realen Konten und keine produktive Route (Abschnitte oben, Schritte 1 und 5).
+2. **Kontrolliertes Abnahme-Deployment:** produktiver Pi über Tailnet-HTTPS, Zugang nur für das Projektteam und synthetische Testkonten. Hier laufen die Endabnahme mit KAN-47 T1–T11 und die Checkliste in `docs/KAN-47-Testplan.md`.
+3. **Allgemeine Benutzerfreigabe:** erfolgt ausschließlich nach bestandener Endabnahme einschließlich KAN-47 T1–T11 und vollständig abgehakter Checkliste. Bis dahin bleiben allgemeine Benutzerzugriffe gesperrt.
+
+ Alle folgenden Produktionsschritte sind **geplant**. Vor jedem nächsten Schritt muss die vorangegangene Prüfung bestanden sein. Vor dem Import per docker inspect den Mount für /var/lib/mysql am Kandidaten prüfen. Er muss dem neuen Volume entsprechen und sich vom Volume der laufenden Quelle unterscheiden. Bei Namenskollision oder unklarer Zuordnung abbrechen. Eine kontrollierte Übertragung in ein frisches verschlüsseltes Volume vermeidet In-place-DDL und Hintergrundverschlüsselung auf dem einzigen produktiven Datenstand.
 
 1. **Release festlegen.** Claude meldet den vollständigen Frontend-Stand. Integrationsverantwortliche prüfen `git fetch origin`, `git branch -avv`, `git log --oneline --graph --all` und die Diffs der vereinbarten SHAs. Erst nach Freigabe gemeinsamen Integrations-PR erstellen. Kandidatenimages aus dem gemeinsamen SHA bauen, mit getrenntem Compose-Projekt und synthetischer DB starten, Backend-Suite und Migrationstest wiederholen. Browser- und KAN-47-Probe gegen diesen Stand durchführen. Bei Konflikten, fehlenden Funktionen oder fehlgeschlagener Probe kein Produktionsfenster eröffnen.
 2. **Wartungsfenster und Schlüssel vorbereiten.** Verantwortliche für DB, Schlüssel-Escrow, Tailnet und Rückkehr benennen. Image-IDs aus laufenden Containern mit `docker inspect -f '{{.Image}}' NAME` sichern und mit `docker image tag ID pivault-rollback-SERVICE:pre-cutover` lokal schützen. Alt-Konfiguration samt .env privat auf verschlüsseltem Medium sichern. Platz für Altvolume, neues Volume und Backup prüfen. Bootänderung ggf. in gesondertem Schritt vor DB-Übernahme vollständig abnehmen.
@@ -210,8 +218,42 @@ docker compose exec -T backend sh -c 'test "$COOKIE_SECURE" = true'
 ```
 
    Volumezuordnung per docker inspect prüfen. Nur 127.0.0.1:8080 darf veröffentlicht sein. Die gemeinsame Betriebs-Konfiguration mit diesen Variablen auch für spätere Neustarts, Backups und Wartungsbefehle hinterlegen. Ein Compose-Aufruf mit alleiniger Basisdatei könnte die alte DB wieder einbinden.
-8. **HTTPS auf Produktion umschalten.** Bestehenden Laborstatus dokumentieren. Gemeinsam freigegebene Route mit `tailscale serve --bg --https=443 http://127.0.0.1:8080` setzen. Serve- und Funnel-Status, externe Zertifikatsprüfung, Healthchecks und die Browserprüfungen oben wiederholen. Zweitgerät und Nicht-Tailnet/LAN-Proben protokollieren. Für KAN-47 mit frischem synthetischem Konto Eintrag anlegen, erneut entsperren, bearbeiten und löschen. Netzwerkrequests und DB-Felder gemeinsam auf erwartetes Chiffretextformat und Abwesenheit des synthetischen Klartexts prüfen. Keine Schlüssel oder Sitzungstokens aufzeichnen. Bei Erfolg SHA, Images, Schema, Schlüssel-ID, Zeitpunkt und Verantwortliche protokollieren und reguläre Zugriffe freigeben.
+8. **HTTPS auf Produktion umschalten.** Bestehenden Laborstatus dokumentieren. Gemeinsam freigegebene Route mit `tailscale serve --bg --https=443 http://127.0.0.1:8080` setzen. Serve- und Funnel-Status, externe Zertifikatsprüfung, Healthchecks und die Browserprüfungen oben wiederholen. Zweitgerät und Nicht-Tailnet/LAN-Proben protokollieren. Als Kurzprobe vor KAN-47 mit frischem synthetischem Konto Eintrag anlegen, erneut entsperren, bearbeiten und löschen. Netzwerkrequests und DB-Felder gemeinsam auf erwartetes Chiffretextformat und Abwesenheit des synthetischen Klartexts prüfen. Keine Schlüssel oder Sitzungstokens aufzeichnen. Bei Erfolg SHA, Images, Schema, Schlüssel-ID, Zeitpunkt und Verantwortliche protokollieren. Das kontrollierte Abnahme-Deployment bleibt auf das Team und synthetische Testkonten beschränkt; die allgemeine Benutzerfreigabe folgt erst nach KAN-47 T1–T11 und der vollständigen Checkliste in `docs/KAN-47-Testplan.md`.
 
-**Rollback vor allgemeiner Schreibfreigabe:** Neue Route gezielt entfernen bzw. vorherige Laborroute wiederherstellen, alle neuen Anwendungscontainer und die neue DB stoppen. Zum alten Compose-Projekt, ursprünglichem Volume, gesicherter Env und den gesicherten Images zurückkehren. Ein kleines lokales Compose-Override kann die rollback-Tags für frontend und backend setzen. Mit `docker compose -p pivault -f compose.yaml -f ROLLBACK.yaml up --no-build -d --wait` starten. Volumenamen vor dem Start mit config prüfen. Alten ungesicherten HTTP-Zugang für reale Konten gesperrt halten. Bei defektem Altvolume Vorab-Dump in ein weiteres frisches Volume restaurieren. Nach Freigabe echter Schreibzugriffe beide Datenstände sichern und Differenzen abstimmen, bevor ein älterer Stand aktiviert wird. Ein Git-Rollback stellt weder den Datenbestand noch die alten Schlüssel wieder her.
+**Rollback vor der allgemeinen Benutzerfreigabe:** Neue Route gezielt entfernen bzw. vorherige Laborroute wiederherstellen, alle neuen Anwendungscontainer und die neue DB stoppen. Zum alten Compose-Projekt, ursprünglichem Volume, gesicherter Env und den gesicherten Images zurückkehren. Ein kleines lokales Compose-Override kann die rollback-Tags für frontend und backend setzen. Mit `docker compose -p pivault -f compose.yaml -f ROLLBACK.yaml up --no-build -d --wait` starten. Volumenamen vor dem Start mit config prüfen. Alten ungesicherten HTTP-Zugang für reale Konten gesperrt halten. Bei defektem Altvolume Vorab-Dump in ein weiteres frisches Volume restaurieren. Nach der allgemeinen Benutzerfreigabe (echte Schreibzugriffe) beide Datenstände sichern und Differenzen abstimmen, bevor ein älterer Stand aktiviert wird. Ein Git-Rollback stellt weder den Datenbestand noch die alten Schlüssel wieder her.
 
 GO für die gemeinsame Branch-Integration. Die dokumentierten Laborbefunde sind die Ausgangsbasis für die integrierte Browserprüfung und KAN-47. Produktive Migration, Schlüsselumstellung, restriktive .env-Rechte und Memory-Controller sind für das freizugebende Wartungsfenster vorgesehen. Ein sofortiger produktiver Cutover und die allgemeine Benutzerfreigabe bleiben gesperrt.
+
+## Integrationsprüfung auf integration/abschluss (22.12.2026)
+
+Stand: `feature/vault-integration` (1a315a2) mit `feature/infrastructure` (88ab828) und `mark` (a630e5c) zusammengeführt,
+ohne Konflikte und ohne überlappende Dateien; die Infrastrukturdateien sind byteidentisch übernommen. Geprüft auf dem
+Fedora-Entwicklungsrechner (x86_64) als Laborprüfung mit einem isolierten Compose-Projekt, eigener Env-Datei, eigenem Zufallsschlüssel
+und eigenem externem Volume; ausschließlich synthetische Daten. Produktivsystem, Root-`.env` und Tailscale wurden nicht
+verändert. Einzelergebnisse: `TESTBERICHT.md`, Abschnitt 8.
+
+| Prüfung | Ergebnis |
+|---|---|
+| `docker compose config -q` für Basis, +Tailnet, +Verschlüsselung, beide Overlays und `infra/compose.lab.yaml` | gültig |
+| Start mit `compose.yaml:infra/compose.encrypted.yaml:infra/compose.tailnet.yaml` | alle Container healthy, Apache ohne `ssl/`, nur `127.0.0.1:8080` veröffentlicht, `COOKIE_SECURE=true` |
+| Tablespaces nach Erstinitialisierung | `users`, `vaults`, `vault_entries`, `sessions` mit `CURRENT_KEY_VERSION=1`; Redo, temporäre Dateien/Tabellen und Aria verschlüsselt |
+| Header hinter `tailnet.conf` | HSTS, CSP, `no-cache` auf `/`, `no-store` auf `/api`, `immutable` auf dem gehashten Asset |
+| Passwortverwaltung im Browser auf diesem Stack | Sperre, Verschlüsselung und Benutzertrennung bestanden; 0 Klartexttreffer in DB und Logs |
+| `test_migration_002.sh` gegen die verschlüsselte Integrations-DB | 48 bestanden |
+| `scripts/backup.sh` mit `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, `COMPOSE_ENV_FILES`; Restore in frische Datenbank | Prüfsumme und gzip OK, Dateien 0600, identische Dumps, Restore-Tabellen verschlüsselt |
+| `mysql`-UID im Image `mariadb:11.4` | 999, wie in Schritt 3 vorausgesetzt |
+
+**Abgleich der Cutover- und Rollback-Anleitung oben:** Volumebenennung (externes `${PIVAULT_ENCRYPTED_VOLUME}`, im
+Kandidaten- und Produktionsprojekt derselbe Name), Reihenfolge (Migration 002 auf dem Kandidaten vor dem neuen
+Backend), Schlüsselrechte (UID 999, 0400 produktiv; 0444 nur im Labor), Compose-Kombination und Backup/Restore sind
+konsistent mit dem integrierten Code. Zwei Hinweise für die Durchführung:
+
+- Schritt 5: Beim ersten Start des Kandidaten auf dem frischen Volume legt `01-schema.sql` bereits das **neue** Schema an.
+  Der Dump aus `scripts/backup.sh` enthält `DROP TABLE IF EXISTS` und schaltet Fremdschlüsselprüfungen ab; er ersetzt
+  diese Tabellen durch den alten Stand, danach folgt Migration 002 wie beschrieben. Die Prüfabfrage vor der Migration
+  muss deshalb gegen den importierten Stand laufen.
+- `scripts/backup.sh` und `scripts/restore.sh` arbeiten über `docker compose` und treffen nur dann die verschlüsselte DB,
+  wenn `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE` und gegebenenfalls `COMPOSE_ENV_FILES` gesetzt sind (Schritt 7).
+
+**Nicht Teil dieser Prüfung:** ARM64, echtes HTTPS über Tailscale, Mixed-Content- und Firefox-Zertifikatsnachweis
+(werden bei der integrierten HTTPS-Abnahme nachgeholt), produktive Migration und KAN-41 auf dem Pi, KAN-47.

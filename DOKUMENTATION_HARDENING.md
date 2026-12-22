@@ -152,9 +152,15 @@ In Diskussionen und für die HTL-Dokumentation dürfen diese drei Begriffe nicht
 
 | Verschlüsselungsart | Wo findet sie statt? | Was schützt sie? | Status in PiVault |
 |---|---|---|---|
-| **1. Clientseitige Zero-Knowledge-Verschlüsselung** | Im Webbrowser des Nutzers (Vue-Frontend) | Tresor-Passwörter & Notizen vor Server-Admins & DB-Leaks | Datenmodell/Backend vorbereitet; Vue-Crypto-Logik folgt |
-| **2. Transportverschlüsselung (In-Transit)** | Zwischen Browser und Webserver (TLS 1.2/1.3) | Schützt Cookies, Logins und Daten im WLAN/Netzwerk | **Vollständig implementiert & vorbereitet** |
-| **3. Datenträgerverschlüsselung (At-Rest)** | Auf dem Betriebssystem des Pi (z. B. LUKS) | Schützt Daten bei physischem Diebstahl der SD-Karte/SSD | Als Host-Maßnahme dokumentiert |
+| **1. Clientseitige Zero-Knowledge-Verschlüsselung** | Im Webbrowser des Nutzers (Vue-Frontend): Argon2id-Schlüsselableitung aus dem Masterpasswort, zufälliger Tresorschlüssel, AES-256-GCM | Alle Tresorinhalte vor Server-Admins, DB-Leaks und Backups | **Umgesetzt und automatisiert getestet**, auf dem Entwicklungsstack Ende-zu-Ende nachgewiesen; produktive Abnahme (KAN-47) ausstehend |
+| **2. Transportverschlüsselung (In-Transit)** | Zwischen Browser und Pi: produktiv über Tailscale Serve (HTTPS, Overlay `infra/compose.tailnet.yaml`), alternativ Apache mit Zertifikat in `ssl/` (TLS 1.2/1.3) | Schützt Cookies, Logins und Daten im Netzwerk; Voraussetzung für Web Crypto | **Umgesetzt**; im Pi-Labor mit echtem Zertifikat nachgewiesen, Abnahme über den produktiven Stack ausstehend |
+| **3. Verschlüsselung at Rest** | MariaDB-Verschlüsselung der Datenbankdateien (KAN-41, Overlay `infra/compose.encrypted.yaml`), optional zusätzlich LUKS für das gesamte Medium | Datenbankdateien, Redo-Log und temporäre Dateien bei Diebstahl des Mediums oder Kopie des Volumes | **Umgesetzt und im Labor nachgewiesen**; produktive Einrichtung vor der Endabnahme geplant |
+
+**Wichtig zu Ebene 3:** Liegt die Schlüsseldatei auf demselben Medium wie die Daten, schützt die Datenbankverschlüsselung
+nur eingeschränkt gegen Datenträgerdiebstahl. Der Schlüssel gehört auf ein separat verwahrtes, verschlüsseltes Medium
+oder wird nach manuellem Entsperren in einem privaten RAM-Verzeichnis bereitgestellt; eine geprüfte Kopie wird getrennt
+hinterlegt (Ablauf in `docs/Infrastruktur-Abnahme.md`). Ebene 1 bleibt davon unberührt: Tresorinhalte sind auch ohne
+Ebene 3 nur als Chiffretext gespeichert.
 
 ---
 

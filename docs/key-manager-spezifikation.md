@@ -1,6 +1,29 @@
 # Technische Spezifikation: Masterpasswort und Key-Manager
 
 Status: Architekturentwurf, keine implementierte Schnittstelle. Stand: 15.12.2026.
+
+> **Umsetzungsvermerk (22.12.2026).** Übernommen auf dem Branch `integration/abschluss` laut Teamentscheidung vom
+> 22.12.2026. Umgesetzt mit Commit 1a315a2 („Masterpasswort, Key-Manager und verschluesselte Passwortverwaltung
+> implementiert“) in `frontend/src/services/vault/keyManager.ts`, `encryptedVaultRepository.ts`, `useVault.ts`,
+> `components/vault/VaultGate.vue` und `components/layout/AppLayout.vue`; die Sperre wurde mit der Korrektur
+> „fix(security): Tresorzugriffe bei gesperrtem Key-Manager verhindern“ zusätzlich im Repository verankert (jede
+> Operation verlangt eine gültige `KeySession`) und mit „fix(security): Tresor beim Verlassen der Seite sperren
+> (Back/Forward-Cache)“ um das Sperren bei `pagehide` und die Session-Prüfung nach einer Wiederherstellung ergänzt
+> (Zustandsfeld `restoring`, `TESTBERICHT.md`, Abschnitt 8.3). Die Umsetzung erfüllt die
+> Abnahmekriterien am Ende dieses Dokuments mit folgenden Abweichungen:
+>
+> - **Unklares Ergebnis beim Einrichten:** kein feldweiser Abgleich. Ein erneuter Versuch erhält 409, lädt das gespeicherte
+>   Paket und entsperrt mit demselben Passwort; nichts wird überschrieben.
+> - **Keine tabübergreifende Sperrmeldung** (z. B. `BroadcastChannel`). Andere Tabs bemerken ein Abmelden erst bei der
+>   nächsten Serveranfrage, beim Neuladen oder durch die Auto-Sperre.
+> - **Keine lokale Begrenzung der Entsperrversuche.** Jeder Versuch kostet eine Argon2id-Ableitung; gegen Offline-Angriffe
+>   hilft eine Begrenzung ohnehin nicht.
+> - **Laufende Requests werden nicht abgebrochen;** ihre Ergebnisse werden über die Epoche verworfen.
+> - **Andere Zustandsnamen:** `uninitialized`/`checking` statt `unknown`, `setup-required` statt `not-configured`,
+>   `unlocking` statt `busy`, zusätzlich `error`.
+>
+> Die Tresorsperre setzt nicht ein Router-Guard durch, sondern `AppLayout` (Ansicht) und das Repository (Datenzugriff).
+> Abschnitte „Bestand“ und „Kryptografie-Kern: Ist-Zustand“ unten beschreiben den Stand vom 15.12.2026 vor der Umsetzung.
 Der Entwurf beschreibt benötigtes Verhalten; Namen und Aufteilung der Komponenten sind Vorschläge. Er ändert weder KAN-39 noch Frontend, Kryptografie oder Datenbank.
 
 ## Ziel und Grenzen

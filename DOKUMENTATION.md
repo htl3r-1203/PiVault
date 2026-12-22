@@ -1,14 +1,14 @@
 # PiVault – Technische Dokumentation
 
-Stand: 24.11.2026. Diese Dokumentation beschreibt **jede Datei** des Repositorys, ihre Aufgabe, ihre Imports und
+Stand: 22.12.2026 (Branch `integration/abschluss`). Diese Dokumentation beschreibt **jede Datei** des Repositorys, ihre Aufgabe, ihre Imports und
 Abhängigkeiten sowie die Zusammenhänge zwischen den Modulen. Sie basiert auf dem tatsächlichen Code, nicht auf der
 Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
 
-> **Wichtigster Fakt vorab (Stand KAN-39):** Das Backend hat jetzt eine **Tresor-API** (Schlüsselpaket, Tresore, Einträge;
-> Abschnitt 9) und die Datenbank ein angepasstes Schema (Abschnitt 11). Die clientseitigen Krypto-Bausteine liegen in
-> `frontend/src/crypto/` (AAD-Format: Abschnitt 10), sind aber **noch nicht an die Oberfläche angebunden**: Die Tresor-Oberfläche
-> arbeitet weiter mit Demo-Daten im Arbeitsspeicher, es gibt keinen Masterpasswort-Dialog und kein produktives `VaultRepository`
-> (Details in Abschnitt 4 und 5). Die Abschnitte 3, 4 und 7 beschreiben teilweise noch den Stand vor KAN-39.
+> **Wichtigster Fakt vorab:** Die verschlüsselte Passwortverwaltung ist umgesetzt. Der Browser leitet aus dem Masterpasswort
+> per Argon2id einen Schlüssel ab, entpackt damit den zufälligen Tresorschlüssel und ver- und entschlüsselt alle Tresorinhalte
+> mit AES-256-GCM; der Server speichert über die Tresor-API (Abschnitt 9) nur Chiffretext. Der Key-Manager hält den Schlüssel
+> ausschließlich im Arbeitsspeicher und sperrt automatisch (Abschnitt 3). Automatisiert getestet und auf dem Entwicklungsstack
+> Ende-zu-Ende nachgewiesen; die Endabnahme im kontrollierten Abnahme-Deployment auf dem Raspberry Pi (KAN-47) und damit die allgemeine Benutzerfreigabe stehen aus (`TESTBERICHT.md`, Abschnitt 8).
 
 ## Inhaltsverzeichnis
 
@@ -24,7 +24,7 @@ Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
    - [5.5 frontend/ (Konfiguration)](#55-frontend-konfiguration)
    - [5.6 frontend/src/ (Anwendung)](#56-frontendsrc-anwendung)
 6. [Import- und Abhängigkeitsgraphen](#6-import--und-abhängigkeitsgraphen)
-7. [Wo die Verschlüsselung später andockt](#7-wo-die-verschlüsselung-später-andockt)
+7. [Ablauf im Browser: Masterpasswort, Sperre, Tresorzugriff](#7-ablauf-im-browser-masterpasswort-sperre-tresorzugriff)
 8. [Bekannte Lücken und Hinweise](#8-bekannte-lücken-und-hinweise)
 9. [REST-API für Schlüsselpaket, Tresore und Einträge (KAN-39)](#9-rest-api-für-schlüsselpaket-tresore-und-einträge-kan-39)
 10. [AAD-Format der clientseitigen Verschlüsselung (Version 1)](#10-aad-format-der-clientseitigen-verschlüsselung-version-1-seit-kan-39)
@@ -35,8 +35,9 @@ Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
 ## 1. Architektur im Überblick
 
 ```
- Browser (Vue 3 SPA, TypeScript)
-    │  HTTP :8080 / HTTPS :8443 (nur wenn ssl/fullchain.pem + privkey.pem vorhanden)
+ Browser (Vue 3 SPA, TypeScript; Ver-/Entschlüsselung und Schlüssel nur hier)
+    │  Produktiv (Overlay infra/compose.tailnet.yaml): HTTPS über Tailscale Serve :443 → 127.0.0.1:8080
+    │  Entwicklung/Basis: HTTP :8080 / HTTPS :8443 (nur wenn ssl/fullchain.pem + privkey.pem vorhanden)
     ▼
 ┌─────────────────────────────┐   frontend-net   ┌──────────────────────────┐   backend-net (internal)   ┌───────────────────┐
 │ Container "frontend"        │ ───────────────► │ Container "backend"      │ ─────────────────────────► │ Container         │
@@ -55,12 +56,14 @@ Planung. Wo Planung und Code auseinanderliegen, ist das ausdrücklich vermerkt.
 | `backend-net` | `internal: true` (kein Zugang nach außen) | `backend`, `database` |
 
 Apache erreicht FastAPI, FastAPI erreicht MariaDB, **Apache erreicht MariaDB nicht**. Nur Apache veröffentlicht Ports am
-Host (`WEB_PORT`→80, `WEB_SSL_PORT`→443); Backend (`expose: 8000`) und Datenbank sind von außen nicht erreichbar.
+Host (`WEB_PORT`→80, `WEB_SSL_PORT`→443); Backend (`expose: 8000`) und Datenbank sind von außen nicht erreichbar. Mit dem
+Overlay `infra/compose.tailnet.yaml` veröffentlicht Apache nur noch `127.0.0.1:8080`; HTTPS terminiert Tailscale Serve.
+Das Overlay `infra/compose.encrypted.yaml` verschlüsselt zusätzlich die Datenbankdateien (KAN-41, Abschnitt 5.1).
 
 **Technologie-Stack (laut `CLAUDE.md` verbindlich):** Vue 3 + TypeScript + Vite (nur Build), Vue Router, Apache,
 Python/FastAPI/Pydantic/SQLAlchemy (PyMySQL), MariaDB, Docker Compose. Zielsystem Raspberry Pi 5 (ARM64).
 
-**Zero-Knowledge-Prinzip (Soll-Zustand):** Ver-/Entschlüsselung und Schlüsselverwaltung finden ausschließlich im
+**Zero-Knowledge-Prinzip (umgesetzt):** Ver-/Entschlüsselung und Schlüsselverwaltung finden ausschließlich im
 Browser statt. Das Masterpasswort verlässt nie den Browser. Der Server speichert nur Chiffretext. Login-Passwort und
 Masterpasswort sind vollständig getrennt (Abschnitt 3).
 
@@ -93,10 +96,14 @@ Darstellung oder Konfiguration.
 |---|---|---|
 | `api` (`get`, `post`), `request`, `setCsrfToken`, `setUnauthorizedHandler` | `frontend/src/services/api.ts` | Einziger Fetch-Client; hängt `X-CSRF-Token` an schreibende Requests, behandelt 401 |
 | `authState`, `loadUser`, `login`, `register`, `logout`, `clearUser` | `frontend/src/services/auth.ts` | Sitzungsstatus nur im Arbeitsspeicher, Auth-Aufrufe |
-| Router-Guard `beforeEach` | `frontend/src/router/index.ts` | Erzwingt `requiresAuth` / `guestOnly` anhand von `/api/auth/me` |
+| `routes`, `authGuard` | `frontend/src/router/routes.ts` | Routentabelle und Guard für `requiresAuth` / `guestOnly` anhand von `/api/auth/me`. Die Tresorsperre erzwingt nicht der Router, sondern `AppLayout` plus Repository |
 | `generatePassword`, `randomInt` | `frontend/src/services/passwordGenerator.ts` | Passwortgenerator mit `crypto.getRandomValues` und Rejection Sampling (die einzige Krypto-Zufallsquelle im Frontend) |
-| `VaultRepository` (Interface) | `frontend/src/services/vault/vaultRepository.ts` | **Die Naht für die spätere Verschlüsselung** (Abschnitt 7) |
-| `useVault` | `frontend/src/composables/useVault.ts` | Zentraler Tresor-Zustand der UI; verwirft alle Daten beim Abmelden |
+| `keyManager` (`setup`, `unlock`, `lock`, `reset`, `retry`, `session`, `assertCurrent`, `onLock`) | `frontend/src/services/vault/keyManager.ts` | **Einziger Ort des Tresorschlüssels** (nur RAM, nicht extrahierbarer `CryptoKey`); Zustände, Auto-Sperre, Epoche gegen veraltete Operationen; sperrt bei `pagehide` und prüft nach einer Wiederherstellung aus dem Back/Forward-Cache zuerst die Session |
+| `createEncryptedVaultRepository` | `frontend/src/services/vault/encryptedVaultRepository.ts` | Ver-/Entschlüsselt Tresore und Einträge, spricht die Tresor-API; jede Operation prüft vor und nach jedem asynchronen Schritt die `KeySession` |
+| `vaultApi` | `frontend/src/services/vault/vaultApi.ts` | Typisierte Aufrufe von `/api/key-bundle`, `/api/vaults`, `/api/entries` |
+| `deriveKek`, `createVaultKey`/`unlockVaultKey`, `encrypt`/`decrypt`, `buildAad` | `frontend/src/crypto/` | Argon2id (Web Worker), AES-256-GCM über Web Crypto, Key-Wrapping, AAD nach Abschnitt 10 |
+| `VaultGate` | `frontend/src/components/vault/VaultGate.vue` | Masterpasswort einrichten bzw. entsperren; ersetzt in `AppLayout` jede Tresoransicht, solange nicht entsperrt |
+| `useVault` | `frontend/src/composables/useVault.ts` | Zentraler Tresor-Zustand der UI; jede Operation holt sich eine `KeySession`, beim Sperren oder Abmelden werden alle Daten verworfen |
 
 ### Infrastruktur
 
@@ -119,20 +126,24 @@ Darstellung oder Konfiguration.
 | Zweck | Anmeldung am Server | Entschlüsselung des Tresors |
 | Wohin gesendet | an `POST /api/auth/login` bzw. `/register` | **nie** an den Server |
 | Gespeichert | als Argon2id-Hash in `users.password_hash` | **nirgends**; nur Salt, KDF-Parameter und der damit verschlüsselte Tresorschlüssel |
-| Implementiert | **ja** (`security.py`, `auth.py`) | **nein** (nur Felder in `users` und Hinweistexte in der UI) |
-| Frontend-UI | `LoginView`, `RegisterView` | `SettingsView` zeigt es als „Noch nicht verfügbar“ |
+| Implementiert | **ja** (`security.py`, `auth.py`) | **ja** (`keyManager.ts`, `crypto/`, `VaultGate.vue`) |
+| Frontend-UI | `LoginView`, `RegisterView` | `VaultGate` (Einrichten/Entsperren), Sperren in Seitenleiste und `SettingsView` |
 
-### 3.2 Geplante Schlüsselhierarchie (Schema vorbereitet, Code fehlt)
+### 3.2 Schlüsselhierarchie (umgesetzt)
 
 ```
-Masterpasswort ──Argon2id(Salt, m/t/p)──► KEK (Key Encryption Key, 256 Bit)   ← nur im Browser, nur im RAM
+Masterpasswort ──Argon2id(Salt 16 Byte, m=32 MiB, t=3, p=1)──► KEK (Key Encryption Key, 256 Bit)   ← nur im Browser, nur im RAM
                                            │ AES-256-GCM
 Zufälliger Tresorschlüssel (Vault Key) ────┴──► encrypted_vault_key + vault_key_nonce + vault_key_tag   (in users)
 Vault Key ──AES-256-GCM──► Eintragsdaten (JSON) → vault_entries.encrypted_data + nonce + auth_tag
 Vault Key ──AES-256-GCM──► Tresorname/-beschreibung → vaults.encrypted_name/… + nonce + tag
 ```
 
-Masterpasswort ändern = nur den Vault Key neu verschlüsseln, die Einträge bleiben unberührt. Das Schema erzwingt per
+Der KEK wird aus dem Masterpasswort abgeleitet, der Vault Key ist zufällig (`crypto.getRandomValues`). Argon2id läuft als
+JavaScript (`@noble/hashes`) in einem Web Worker, nicht als WASM. Nach dem Entpacken liegt der Vault Key als nicht
+extrahierbarer `CryptoKey` im Key-Manager; KEK und Masterpasswort werden sofort verworfen. Salt und KDF-Parameter sind
+öffentlich und liegen beim Schlüsselpaket. Masterpasswort ändern (noch nicht umgesetzt) hieße nur den Vault Key neu
+verschlüsseln, die Einträge blieben unberührt. Das Schema erzwingt per
 `CHECK`: Nonce = 12 Byte, Tag = 16 Byte, `encrypted_vault_key` = 32 Byte, Salt 16–32 Byte, und dass die fünf
 Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 
@@ -142,9 +153,14 @@ Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 
 | Aufgabe | Wo | Status |
 |---|---|---|
-| **Clientseitige Verschlüsselung der Tresordaten (AES-256-GCM)** | – (Web Crypto im Browser) | ❌ kein Code |
-| **Schlüsselableitung Masterpasswort → KEK (Argon2id-WASM)** | – | ❌ kein Code; CSP erlaubt bereits `'wasm-unsafe-eval'` |
-| Speicherung verschlüsselter Schlüssel/Einträge | `database/schema.sql`, `db/models.py`, `api/keys.py`, `api/vaults.py`, `api/entries.py` | ✅ API speichert und liefert nur Chiffretext (Abschnitt 9); Oberfläche noch nicht angebunden |
+| **Clientseitige Verschlüsselung der Tresordaten (AES-256-GCM, AAD nach Abschnitt 10)** | `crypto/aesGcm.ts`, `crypto/format.ts`, `services/vault/encryptedVaultRepository.ts` | ✅ |
+| **Schlüsselableitung Masterpasswort → KEK (Argon2id)** | `crypto/kdf.ts`, `crypto/kdf.worker.ts` (`@noble/hashes`, Web Worker) | ✅ |
+| **Key-Manager** (Schlüssel nur im RAM, nicht extrahierbar, Epoche gegen veraltete Operationen) | `services/vault/keyManager.ts` | ✅ |
+| **Automatische Sperre** (5 min Inaktivität, Prüfung alle 10 s und bei Rückkehr in den Vordergrund) und manuelle Sperre | `keyManager.ts`, `SidebarNav.vue`, `SettingsView.vue` | ✅ |
+| **Sperre gegen Umgehung** (keine Tresoransicht und keine Tresoranfrage ohne gültige `KeySession`, auch nicht über Seitenleiste, direkte URL, Zurück/Vor oder eine Wiederherstellung aus dem Back/Forward-Cache) | `AppLayout.vue`, `encryptedVaultRepository.ts`, `keyManager.ts` | ✅ |
+| **Manipulationserkennung** (GCM-Tag; veränderte Einträge werden als nicht lesbar markiert, nichts wird überschrieben) | `encryptedVaultRepository.ts` | ✅ |
+| **Revisionen gegen verlorene Änderungen** (409 bei veralteter Revision) | `api/vaults.py`, `api/entries.py`, `encryptedVaultRepository.ts` | ✅ |
+| Speicherung verschlüsselter Schlüssel/Einträge | `database/schema.sql`, `db/models.py`, `api/keys.py`, `api/vaults.py`, `api/entries.py` | ✅ API speichert und liefert nur Chiffretext (Abschnitt 9) |
 | Trennung Login-/Masterpasswort | Schema, `auth.py`-Docstring, UI-Hinweistexte | ✅ Konzept eingehalten; `UserOut` enthält keine Schlüsselfelder |
 | **Login-Passwort-Hashing** (Argon2id, 64 MiB, NFKC-Normalisierung) | `core/security.py` → `hash_password`, `verify_password` | ✅ |
 | Schutz vor Benutzer-Enumeration (Dummy-Hash, einheitliche Fehlermeldung, gleiche Antwortzeit) | `security.py` → `verify_dummy_password`, `auth.py` → `login` | ✅ |
@@ -174,13 +190,25 @@ Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 | Keine sensiblen Daten im Browser-Speicher (CSRF-Token nur im RAM; localStorage nur für Theme/Sidebar) | `api.ts`, `preferences.ts` | ✅ |
 | Secure-Context-Behandlung (Clipboard-API) | `services/clipboard.ts` | ✅ (Fehlermeldung statt Absturz) |
 
-### 3.4 Was die Sicherheit **nicht** abdeckt (Stand heute)
+### 3.4 Was die Sicherheit **nicht** abdeckt
 
-- Tresordaten sind **nirgends** verschlüsselt, weil es keine echten Tresordaten gibt. Würde man sie jetzt unverschlüsselt
-  an eine API senden, wäre das Zero-Knowledge-Prinzip verletzt.
-- Über HTTP (ohne Zertifikat) sind Session-Cookie und Login-Passwort im Netz lesbar. HTTPS ist optional, nicht erzwungen.
-- Web Crypto (`crypto.subtle`) existiert nur in sicheren Kontexten (HTTPS/localhost). Die spätere Verschlüsselung setzt
-  deshalb HTTPS voraus.
+Die Verschlüsselung schützt Tresorinhalte gegenüber Server, Datenbank und Backups. Sie schützt **nicht** gegen:
+
+- **Manipulierten Server:** Wer den Pi kontrolliert, kann veränderten JavaScript-Code ausliefern, der das Masterpasswort
+  abgreift. Das gilt für jede Web-App ohne signierte Clients.
+- **Kompromittiertes Endgerät:** Schadsoftware, Browser-Erweiterungen mit Seitenzugriff oder Keylogger sehen Masterpasswort
+  und entschlüsselte Daten.
+- **Arbeitsspeicher:** Entschlüsselte Inhalte liegen bis zur Sperre im Speicher des Tabs. JavaScript kann Strings nicht
+  gezielt löschen; beim Sperren werden nur die Verweise entfernt.
+- **Offline-Raten:** Wer Datenbank oder Backup besitzt, kann das Masterpasswort offline raten. Argon2id verlangsamt das,
+  ein schwaches Masterpasswort bleibt angreifbar.
+- **Zwischenablage:** Kopierte Passwörter bleiben dort, bis etwas anderes kopiert wird.
+- **Metadaten:** Der Server sieht Benutzername, Hash des Login-Passworts, Anzahl der Tresore und Einträge, Zuordnung
+  Eintrag→Tresor, ungefähre Größe jedes Eintrags, Zeitstempel, Revisionen, KDF-Parameter und Salt. Nicht sichtbar sind
+  Namen, Benutzernamen, Passwörter, URLs, Notizen, Favoriten, Tresornamen und -beschreibungen.
+- **Transport ohne HTTPS:** Über HTTP sind Session-Cookie und Login-Passwort im Netz lesbar, und Web Crypto
+  (`crypto.subtle`) fehlt außerhalb sicherer Kontexte. Produktiv wird deshalb nur über HTTPS (Tailscale Serve) gearbeitet.
+- **Kein externes Audit:** Schulprojekt; Kryptografie nur aus Standardbausteinen (Web Crypto, `@noble/hashes`).
 - Der Rate-Limiter ist prozesslokal (siehe Abschnitt 8).
 
 ---
@@ -207,7 +235,7 @@ Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 4. `auth.ts` speichert **nur im Arbeitsspeicher**: `authState.user` und per `setCsrfToken` das CSRF-Token (`api.ts`).
 5. `LoginView` leitet auf das (validierte, nur interne) `redirect`-Ziel oder `/`.
 
-### 4.3 Geschützter Request (Beispiel `GET /api/auth/me`, künftig auch Tresor-Endpunkte)
+### 4.3 Geschützter Request (Beispiel `GET /api/auth/me`, ebenso alle Tresor-Endpunkte)
 
 1. Browser sendet automatisch das Cookie. Bei schreibenden Methoden zusätzlich `X-CSRF-Token` (`api.ts`).
 2. `Depends(get_auth)` → `authenticate`: Cookie lesen → `token_hash` berechnen → Session samt User laden →
@@ -218,21 +246,29 @@ Schlüsselfelder in `users` entweder alle `NULL` oder alle gesetzt sind.
 
 ### 4.4 Abmeldung
 
-`SidebarNav.vue` → `logout()` → `POST /api/auth/logout` (mit CSRF) → Session-Zeile wird gelöscht, Cookie entfernt.
-`auth.ts` verwirft den lokalen Zustand in jedem Fall (`finally`). `useVault.ts` beobachtet `authState.user` und leert
-daraufhin alle Tresordaten im Speicher.
+`SidebarNav.vue` ruft zuerst `keyManager.reset()` (Schlüssel verwerfen, Tresordaten leeren), dann `logout()` →
+`POST /api/auth/logout` (mit CSRF) → Session-Zeile wird gelöscht, Cookie entfernt. `auth.ts` verwirft den lokalen Zustand
+in jedem Fall (`finally`). Zusätzlich beobachtet der Key-Manager `authState.user`: wird er `null` oder wechselt die
+Benutzer-ID, werden Schlüssel und Daten ebenfalls verworfen.
 
-### 4.5 Demo-Eintrag anlegen (heute)
+### 4.5 Masterpasswort einrichten und entsperren
 
-`HomeView` → `EntryFormDialog` → `EntryForm` (Validierung) → `HomeView.saveEntry` → `useVault.createEntry` →
-`VaultRepository.createEntry` (Implementierung: `demoVaultRepository`, nur Array im RAM). **Kein Netzwerkzugriff, kein
-Browser-Speicher, keine Verschlüsselung.** Neuladen setzt alles zurück.
+Nach der Anmeldung lädt der Key-Manager `GET /api/key-bundle`. Fehlt das Paket (`setup-required`), zeigt `VaultGate` die
+Einrichtung: zufälliges Salt und zufälliger Vault Key → Argon2id im Worker → KEK → Vault Key mit AES-256-GCM verpacken →
+`POST /api/key-bundle` (Salt, KDF-Parameter, verpackter Schlüssel, Nonce, Tag; **nie das Masterpasswort**). Antwortet der
+Server mit 409 (parallele Einrichtung in einem anderen Tab), lädt der Key-Manager das gespeicherte Paket und entsperrt
+damit; nichts wird überschrieben. Beim Entsperren läuft derselbe Weg rückwärts: Paket laden → KEK ableiten → Vault Key
+entpacken. Ein falsches Masterpasswort scheitert am GCM-Tag. Neuladen der Seite verwirft den Schlüssel; danach ist erneut
+das Masterpasswort nötig.
 
-### 4.6 Eintrag speichern (Zielzustand; die API existiert seit KAN-39, die Anbindung im Frontend noch nicht)
+### 4.6 Eintrag speichern
 
-Formular → `EncryptedVaultRepository.createEntry`: Eintrag als JSON (inkl. Favoriten-Status) → neue UUID (`generateUuid`) → AES-256-GCM mit dem im RAM gehaltenen Vault Key
+Formular → `useVault.createEntry` → `keyManager.session()` (wirft `VaultLockedError`, wenn nicht entsperrt) →
+`EncryptedVaultRepository.createEntry`: Sitzung prüfen, Eintrag als JSON (inkl. Favoriten-Status) → neue UUID (`generateUuid`) → AES-256-GCM mit dem im RAM gehaltenen Vault Key
 (frische 12-Byte-Nonce, AAD nach Abschnitt 10) → `POST /api/vaults/{vault_id}/entries` mit `id`, `format_version`, `encrypted_data`, `nonce`, `auth_tag` → Backend
-prüft Besitz, Limits und Längen und speichert Binärdaten. Beim Laden läuft der Weg umgekehrt im Browser (`GET /api/entries`, seitenweise).
+prüft Besitz, Limits und Längen und speichert Binärdaten. Nach jedem asynchronen Schritt prüft das Repository erneut, dass
+die Sitzung noch gilt; wurde zwischendurch gesperrt, wird das Ergebnis verworfen. Beim Laden läuft der Weg umgekehrt im
+Browser (`GET /api/entries`, seitenweise).
 
 ---
 
@@ -271,8 +307,8 @@ Standard-Python-/Node-Ignore plus `.env`, `.env.*`, Zertifikate usw. Verhindert,
 gelangen.
 
 #### `README.md`
-Projektbeschreibung, Start-Anleitung, Migrationsablauf, Konfigurationstabelle. **Achtung: teilweise veraltet.** Sie
-behauptet noch, Registrierung/Anmeldung und HTTPS seien nicht umgesetzt; beides existiert inzwischen (Abschnitt 8).
+Projektbeschreibung, Start-Anleitung, Migrationsablauf, Konfigurationstabelle, Produktivbetrieb mit den Overlays aus
+`infra/`, Sicherheitsgrenzen und offene Punkte (Stand 22.12.2026).
 
 #### `CLAUDE.md`
 Entwicklungsregeln für das Projekt (Stack, Docker-Pflicht, Zero-Knowledge, keine Git-Aktionen durch den Assistenten,
@@ -285,7 +321,24 @@ vorhanden sind, aktiviert `apache.conf` HTTPS. **Genutzt von:** `compose.yaml` (
 #### `docs/`
 Planungsdokumente (`PiVault_API-Planung.docx`, `…-Programmiersprache_auswählen.docx`, `PiVault-ER-Modell.pdf`,
 `PiVault_sicherheitskonzept_entwickeln.docx`, `PiVault_verschluesselungs-konzept_entwickeln.docx`). Laut `CLAUDE.md`
-nur auf ausdrücklichen Auftrag zu ändern; sie sind nicht Teil dieser Dateidokumentation.
+nur auf ausdrücklichen Auftrag zu ändern; sie sind nicht Teil dieser Dateidokumentation. Außerdem:
+`docs/Infrastruktur-Abnahme.md` (Betriebs- und Abnahmebericht der Infrastruktur, Cutover- und Rollback-Ablauf),
+`docs/key-manager-spezifikation.md` (Spezifikation des Key-Managers mit Umsetzungsvermerk) und
+`docs/KAN-47-Testplan.md` (Testplan für den Verschlüsselungsnachweis auf dem Pi).
+
+#### `infra/` (Produktivbetrieb auf dem Pi, KAN-36/KAN-41)
+| Datei | Aufgabe |
+|---|---|
+| `infra/compose.tailnet.yaml` | Overlay für HTTPS über Tailscale Serve: Apache nur auf `127.0.0.1:8080`, kein `ssl/`-Mount, keine Lesecapability für private Schlüssel; Backend mit `COOKIE_SECURE=true`, `ALLOWED_HOSTS`/`CORS_ORIGINS` für `${TAILNET_FQDN}` |
+| `infra/tailnet.conf` | Apache-Zusatzkonfiguration für den Tailnet-Betrieb: HSTS, `no-store` für `/api`, Revalidierung für `index.html`, lange Cachezeit für versionierte JS/CSS-Dateien |
+| `infra/compose.encrypted.yaml` | Overlay für MariaDB-Verschlüsselung at Rest: externes Volume `${PIVAULT_ENCRYPTED_VOLUME}`, Schlüsseldatei `${PIVAULT_DB_KEY}` nur lesend nach `/run/keys/mariadb.keys` (kein automatisch angelegter Ersatzpfad) |
+| `infra/encryption.cnf` | MariaDB-Konfiguration: File-Key-Management-Plugin verpflichtend, Verschlüsselung von InnoDB-Tabellen (`FORCE`), Redo-Log, temporären Tabellen und Dateien, Aria und Binlog |
+| `infra/compose.lab.yaml` | Eigenständiges Labor-Compose für `scripts/test-encrypted-restore.sh` |
+
+Kombiniert: `COMPOSE_FILE=compose.yaml:infra/compose.encrypted.yaml:infra/compose.tailnet.yaml`. Diese Variable muss
+auch für Backups und Wartungsbefehle gesetzt sein, sonst bindet Compose die alte Datenbank ein. Liegt die
+Schlüsseldatei auf demselben Medium wie die Daten, schützt die Datenbankverschlüsselung nur eingeschränkt gegen
+Datenträgerdiebstahl. Ablauf und Schlüsselablage: `docs/Infrastruktur-Abnahme.md`.
 
 ---
 
@@ -350,6 +403,15 @@ Stellt ein Backup wieder her. Ablauf: (1) SHA-256 der Datei gegen die `.sha256`-
 Backend noch läuft. **Imports/Abhängigkeiten:** ruft `scripts/backup.sh` auf; benötigt `docker compose` und die
 Container-Umgebungsvariablen `MARIADB_DATABASE`, `MARIADB_ROOT_PASSWORD`.
 **Wichtig:** Ein Restore ersetzt alle Tabellen inkl. Struktur. Vorher Backend und Frontend stoppen.
+
+#### `scripts/test-encrypted-restore.sh`
+Labortest für KAN-41 mit ausschließlich synthetischen Daten: startet `infra/compose.lab.yaml` mit eigenem
+Zufallsschlüssel (privates Verzeichnis, `umask 077`), prüft die Verschlüsselung der Tablespaces, einen Neustart, ein
+Backup über `backup.sh` samt SHA-256 und vergleicht nach dem Import in eine frische Datenbank vollständige
+Schema-/Datendumps. Das Labor wird am Ende gestoppt, sein Volume bleibt bestehen.
+
+Alle drei Skripte arbeiten über `docker compose` und übernehmen damit `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE` und
+`COMPOSE_ENV_FILES` aus der Umgebung.
 
 ---
 
@@ -573,51 +635,65 @@ Komponenten kennen weder `fetch` noch Krypto; sie sprechen nur mit `useVault` un
 |---|---|---|---|
 | `main.ts` | Startet die App: lädt Styles (`tokens.css`, `base.css`, `ui.css`), ruft `initTheme()`, registriert den **Unauthorized-Handler** (bei 401: `clearUser()` und Weiterleitung zu `/login?redirect=…`, wenn die Route `requiresAuth` hat), mountet `App` mit dem Router | `vue`, `App.vue`, `router`, `services/api` (`setUnauthorizedHandler`), `services/auth` (`clearUser`), `services/preferences` (`initTheme`) | `index.html` |
 | `App.vue` | nur `<RouterView />` | `vue-router` | `main.ts` |
-| `router/index.ts` | Routen und **Guard**. Geschützter Bereich: Elternroute `/` mit `AppLayout` und `meta.requiresAuth`, Kinder `home` (`scope: 'all'`), `favorites` (`scope: 'favorites'`), `vaults`, `generator`, `settings`. Gastrouten `login`, `register` (`guestOnly`). Unbekannte Pfade → `home`. `beforeEach`: lädt bei Bedarf den Benutzer (`loadUser`), leitet Gäste auf `/login?redirect=…` und Angemeldete weg von Gastrouten | `vue-router`, `AppLayout`, sieben Views, `services/auth` (`authState`, `loadUser`) | `main.ts` |
+| `router/routes.ts` | **Routentabelle und Guard.** Öffentlich: `/` (`LandingView`). Gastrouten `login`, `register` (`guestOnly`). Geschützter Bereich mit `AppLayout` und `meta.requiresAuth`: `/dashboard`, `/entries` (`scope: 'all'`), `/favorites` (`scope: 'favorites'`), `/vaults`, `/settings` (`availableLocked`). `/generator` leitet auf `/entries`, unbekannte Pfade auf `/`. `authGuard`: lädt bei Bedarf den Benutzer (`loadUser`), leitet Gäste auf `/login?redirect=…` und Angemeldete weg von Gastrouten. Die Tresorsperre erzwingt bewusst nicht der Router (siehe `AppLayout`) | `vue-router`, `LandingView`, `AppLayout` und Views (lazy), `services/auth` | `router/index.ts`, Tests |
+| `router/index.ts` | Erzeugt den Router (`createWebHistory`, Scroll-Verhalten) und hängt `authGuard` als `beforeEach` ein | `vue-router`, `router/routes` | `main.ts` |
 
-Die Typen-Erweiterung `RouteMeta` (`requiresAuth`, `guestOnly`, `scope`) steht in `router/index.ts` und wird von
-`HomeView.vue` (`route.meta.scope`) verwendet.
+Die Typen-Erweiterung `RouteMeta` (`requiresAuth`, `guestOnly`, `scope`, `availableLocked`) steht in `router/routes.ts`.
 
 #### Services (Logik ohne UI)
 
 | Datei | Aufgabe | Imports | Genutzt von |
 |---|---|---|---|
-| `services/api.ts` | **Einziger HTTP-Client.** `request<T>`: `credentials: 'same-origin'`, JSON, fügt `X-CSRF-Token` bei Nicht-GET hinzu (Token nur im RAM, `setCsrfToken`), wandelt Fehler in `ApiError` (Status, Meldung, `fieldErrors`) um, ruft bei 401 außerhalb von `/api/auth/` den `unauthorizedHandler`. Exporte: `api.get/post`, `ApiError`, `getHealth`, `setCsrfToken`, `setUnauthorizedHandler` | – | `auth.ts`, `main.ts`, `LoginView`, `RegisterView`, `SettingsView` |
-| `services/auth.ts` | `authState` (reaktiv: `user`, `loaded`), `loadUser` (`GET /api/auth/me`), `login`, `register`, `logout`, `clearUser`; Typen `User`, `RegisterPayload`. **Speichert nichts im Browser-Speicher.** Beim Login/`me` wird das CSRF-Token an `api.ts` gereicht | `vue` (`reactive`), `api.ts` | `router`, `main.ts`, `useVault`, `SidebarNav`, `HomeView`, `SettingsView`, `LoginView`, `RegisterView` |
-| `services/passwordGenerator.ts` | **Kryptografisch sicherer Generator.** `randomInt(max)`: Rejection Sampling auf `Uint32` (keine Modulo-Verzerrung) mit `crypto.getRandomValues`. `generatePassword(options)`: je gewählter Zeichenart mindestens ein Zeichen, Rest aus dem Gesamtpool, anschließend Fisher-Yates-Mischung (ebenfalls mit `randomInt`). Grenzen 8–128; Fehlerklasse `GeneratorError`. Zusätzlich `estimateEntropyBits`, `strengthOf`, `poolSize`. **`Math.random` wird nirgends verwendet** | – | `GeneratorView`, `StrengthMeter` |
-| `services/clipboard.ts` | `copyToClipboard` (wirft verständliche Fehler bei fehlendem Secure Context/verweigertem Zugriff), `isClipboardAvailable` | – | `CopyButton`, `GeneratorView` |
-| `services/preferences.ts` | Nicht sensible UI-Einstellungen im `localStorage` (Schlüssel `pivault.ui.theme`, `pivault.ui.sidebarCollapsed`), jeder Zugriff in `try/catch`. `themeState`, `initTheme`, `setTheme` (setzt `data-theme` auf `<html>`; „System“ folgt `prefers-color-scheme`), `getSidebarCollapsed/setSidebarCollapsed` | `vue` | `main.ts`, `SettingsView`, `AppLayout` |
-| `services/vault/vaultRepository.ts` | **Interface `VaultRepository`** (`isDemo`, `isEncrypted`, `listVaults`, `listEntries`, `createEntry`, `updateEntry`, `setFavorite`, `deleteEntry`) – die Datenzugriffsschicht, an der später die Verschlüsselung hängt | `types/vault` | `index.ts`, `demoVaultRepository.ts` |
-| `services/vault/demoVaultRepository.ts` | **Demo-Implementierung.** Feste, erfundene Beispieldaten (`example.com`/`.invalid`, Passwörter `DEMO-Passwort-00x`), alles nur im Arbeitsspeicher, kein Netzwerk, kein Browser-Speicher, **keine Verschlüsselung**. Gibt Kopien (`structuredClone`) zurück | `types/vault`, `vaultRepository` | `index.ts` |
-| `services/vault/index.ts` | Einziger Ort, an dem die Implementierung gewählt wird (`createVaultRepository`) | `demoVaultRepository`, `vaultRepository` | `useVault.ts` |
+| `services/api.ts` | **Einziger HTTP-Client.** `request<T>`: `credentials: 'same-origin'`, JSON, fügt `X-CSRF-Token` bei Nicht-GET hinzu (Token nur im RAM, `setCsrfToken`), wandelt Fehler in `ApiError` (Status, Meldung, `fieldErrors`) um, ruft bei 401 außerhalb von `/api/auth/` den `unauthorizedHandler` | – | `auth.ts`, `vaultApi.ts`, `main.ts`, Views |
+| `services/auth.ts` | `authState` (reaktiv: `user`, `loaded`), `loadUser` (`GET /api/auth/me`), `revalidateUser` (Session-Prüfung nach einer Wiederherstellung aus dem Back/Forward-Cache: 401 → abmelden und zur Anmeldung, Netzwerkfehler → Fehler weiterreichen), `login`, `register`, `logout`, `clearUser`. **Speichert nichts im Browser-Speicher.** Beim Login/`me` wird das CSRF-Token an `api.ts` gereicht | `vue`, `api.ts` | `router`, `main.ts`, `keyManager`, `SidebarNav`, Views |
+| `services/passwordGenerator.ts` | **Kryptografisch sicherer Generator.** `randomInt(max)`: Rejection Sampling mit `crypto.getRandomValues`; `generatePassword(options)` mit Fisher-Yates-Mischung; `estimateEntropyBits`, `estimatePasswordBits`, `strengthOf`. **`Math.random` wird nirgends verwendet** | – | `PasswordGenerator`, `StrengthMeter`, `VaultGate` |
+| `services/clipboard.ts` | `copyToClipboard` (verständliche Fehler bei fehlendem Secure Context/verweigertem Zugriff), `isClipboardAvailable` | – | `CopyButton`, `PasswordGenerator` |
+| `services/preferences.ts` | Nicht sensible UI-Einstellungen im `localStorage` (nur `pivault.ui.theme`, `pivault.ui.sidebarCollapsed`), jeder Zugriff in `try/catch` | `vue` | `main.ts`, `SettingsView`, `AppLayout` |
+| `services/vault/keyManager.ts` | **Key-Manager.** Zustände `uninitialized`/`checking`/`setup-required`/`locked`/`unlocking`/`unlocked`/`error`. `setup` und `unlock` (Argon2id, Key-Wrapping), `lock`, `reset`, `retry`; `session()` liefert eine `KeySession` (Schlüssel, Benutzer-ID, Epoche) oder wirft `VaultLockedError`; `assertCurrent`/`isCurrent` prüfen, dass seit Beginn einer Operation nicht gesperrt wurde; `onLock` meldet Sperren. Auto-Sperre nach `AUTO_LOCK_MS` (5 min) Inaktivität, Prüfung alle 10 s und bei `visibilitychange`. Beobachtet `authState.user` (abgemeldet oder anderer Benutzer → verwerfen). **Seite verlassen:** `pagehide` sperrt synchron (Schlüssel, Daten über `onLock`, laufende Vorgänge über die Epoche) und setzt `restoring`; `pageshow` mit `persisted` prüft die Session über `revalidateUser` (ungültig → Anmeldung, gültig → gesperrt, Fehler → gesperrt mit Meldung, „Erneut versuchen“ prüft erneut) | `vue`, `@/crypto`, `services/auth`, `vaultApi` | `useVault`, `vault/index.ts`, `AppLayout`, `VaultGate`, `SidebarNav`, `SettingsView` |
+| `services/vault/vaultApi.ts` | Typisierte Aufrufe der Tresor-API (Abschnitt 9): Schlüsselpaket, Tresore, Einträge (seitenweise) | `services/api` | `keyManager`, `encryptedVaultRepository`, `vault/index.ts` |
+| `services/vault/vaultRepository.ts` | **Interface `VaultRepository`** (`load`, `getVault`, `createVault`, `updateVault`, `deleteVault`, `getEntry`, `createEntry`, `updateEntry`, `setFavorite`, `deleteEntry`), jede Methode erhält eine `KeySession` | `types/vault`, `keyManager` (Typ) | `encryptedVaultRepository`, `useVault` |
+| `services/vault/encryptedVaultRepository.ts` | **Verschlüsselte Implementierung.** Ver-/entschlüsselt Tresornamen, Beschreibungen und Einträge (AES-256-GCM, AAD nach Abschnitt 10), übersetzt Revisionskonflikte (409) und markiert manipulierte oder unlesbare Einträge als beschädigt. `assertCurrent` ist Pflicht: jede Operation prüft vor der ersten Anfrage und nach jedem asynchronen Schritt die `KeySession`; gesperrt geht keine Anfrage an die API | `@/crypto`, `vaultApi`, `types/vault`, `keyManager` (Typ) | `vault/index.ts` |
+| `services/vault/index.ts` | `createVaultRepository()`: verschlüsseltes Repository mit `vaultApi` und `keyManager.assertCurrent`. Bewusst kein Ersatz durch Demo-Daten | `encryptedVaultRepository`, `keyManager`, `vaultApi` | `useVault` |
+
+#### Kryptografie (`crypto/`)
+
+| Datei | Aufgabe |
+|---|---|
+| `kdfParams.ts` | KDF-Version und Standardparameter (Argon2id, m = 32 768 KiB, t = 3, p = 1, 32 Byte), Grenzen, Salt 16–32 Byte (erzeugt: 16), Passwort-Normalisierung |
+| `kdf.ts`, `kdfCore.ts`, `kdf.worker.ts` | `deriveKek`: Argon2id über `@noble/hashes` in einem Web Worker (blockiert die Oberfläche nicht) |
+| `keyWrap.ts` | `createVaultKey` (zufälliger Vault Key, mit dem KEK verpackt), `unlockVaultKey` (entpacken, nicht extrahierbarer `CryptoKey`), `validateBundle` |
+| `aesGcm.ts` | `encrypt`/`decrypt` mit AES-256-GCM über Web Crypto, frische 12-Byte-Nonce je Vorgang |
+| `format.ts` | AAD-Aufbau (`buildAad`, Abschnitt 10), Formatversionen, Serialisierung der Blobs |
+| `encoding.ts`, `random.ts`, `uuid.ts`, `errors.ts`, `index.ts` | base64url, Zufall, UUIDv4, Fehlerklassen, gemeinsamer Export |
 
 #### Zustand und Typen
 
 | Datei | Aufgabe | Imports | Genutzt von |
 |---|---|---|---|
-| `composables/useVault.ts` | Zentraler UI-Zustand (`status`: `idle`/`loading`/`ready`/`error`, `vaults`, `entries`) und Aktionen (`ensureLoaded`, `reload`, `createEntry`, `updateEntry`, `setFavorite`, `deleteEntry`, `vaultName`). Hält genau ein Repository. **Beobachtet `authState.user`: wird er `null`, werden Repository und Daten verworfen** | `vue`, `services/auth`, `services/vault`, `types/vault` | `AppLayout`, `SidebarNav`, `HomeView`, `VaultsView` |
-| `types/vault.ts` | `Vault`, `VaultEntry`, `EntryDraft` (UI-Sicht auf entschlüsselte Daten) | – | Repository, `useVault`, Komponenten |
-| `utils/url.ts` | `parseHttpUrl`, `safeHref`, `hostnameOf` – nur `http(s)` wird als Link/URL akzeptiert (Schutz vor `javascript:` u. Ä.) | – | `EntryDetail`, `EntryForm`, `EntryListItem` |
-| `utils/format.ts` | `formatDateTime`, `formatDate`, `greeting`, `initialOf` (`de-AT`) | – | `EntryDetail`, `HomeView`, `SidebarNav`, `EntryListItem` |
+| `composables/useVault.ts` | Zentraler UI-Zustand (`state`: Status, `vaults`, `entries`, `damaged`; `keys`: Zustand des Key-Managers) und Aktionen (`reload`, `createVault`, `updateVault`, `deleteVault`, `createEntry`, `updateEntry`, `setFavorite`, `deleteEntry`, `vaultName`). Jede Aktion läuft über `keyManager.session()`; `reload` lädt nur entsperrt. Über `onLock` werden beim Sperren und Abmelden alle Daten verworfen | `vue`, `services/vault`, `keyManager`, `types/vault` | `AppLayout`, `SidebarNav`, Views |
+| `types/vault.ts` | `Vault`, `VaultEntry`, `EntryDraft`, `VaultDraft`, `DamagedEntry` (UI-Sicht auf entschlüsselte Daten) | – | Repository, `useVault`, Komponenten |
+| `utils/url.ts` | `parseHttpUrl`, `safeHref`, `hostnameOf` – nur `http(s)` wird als Link/URL akzeptiert | – | `EntryDetail`, `EntryForm`, `EntryListItem` |
+| `utils/format.ts` | `formatDateTime`, `formatDate`, `greeting`, `initialOf` (`de-AT`) | – | Views, Komponenten |
 
 #### Views (`views/`)
 
 | Datei | Aufgabe | Wichtige Imports |
 |---|---|---|
-| `HomeView.vue` | Dashboard (`/` und `/favorites`): Begrüßung, Suche/Filter/Sortierung, Liste, Detail-Seitenpanel, Formular, Löschdialog, Lade-/Leer-/Fehlerzustände, Demo-Hinweis. Filter „Tresor“ liegt in der URL (`?vault=…`) | `useVault`, `authState`, `EntryToolbar`, `EntryList`, `EntryListSkeleton`, `EntryDetail`, `EntryFormDialog`, `ConfirmDialog`, `BaseDialog`, `DemoBanner`, `EmptyState`, `AlertBanner`, `PageHeader` |
-| `VaultsView.vue` | Tresore als Karten mit Eintragsanzahl; Klick führt zu `/?vault=<id>` | `useVault`, `DemoBanner`, `AlertBanner`, `PageHeader` |
-| `GeneratorView.vue` | Passwortgenerator: Länge (Regler + Zahl), vier Zeichenarten, Kopieren, Stärkeanzeige; Hinweis, wenn die Zwischenablage nicht verfügbar ist. Das Passwort lebt nur in der Komponente | `passwordGenerator`, `clipboard`, `CopyButton`, `StrengthMeter`, `AlertBanner`, `PageHeader` |
-| `SettingsView.vue` | Benutzerinformationen (aus `authState`), Server-Status (`getHealth`), Farbschema, **vorbereitete Sicherheitsbereiche (Master-Passwort, Auto-Sperre, 2FA) klar als „Noch nicht verfügbar“** | `authState`, `getHealth`, `preferences`, `AlertBanner`, `PageHeader` |
-| `LoginView.vue` | Anmeldeformular. Logik unverändert: Pflichtfeldprüfung, `login()`, Fehlermeldung, **Redirect nur auf interne Pfade** (`startsWith('/')` und nicht `//`) | `AuthLayout`, `ApiError`, `login` |
-| `RegisterView.vue` | Registrierungsformular mit clientseitiger Validierung (spiegelt die Backend-Regeln) und Feldfehlern aus `ApiError.fieldErrors`; Hinweis, dass das Masterpasswort separat festgelegt und nie gesendet wird | `AuthLayout`, `ApiError`, `register` |
+| `LandingView.vue` | Öffentliche Startseite ohne Anmelde- oder Tresorlogik | `AppLogo`, `authState` |
+| `DashboardView.vue` | Übersicht (`/dashboard`): Zähler, zuletzt bearbeitete Einträge, Tresore; verlinkt zur Eintragsverwaltung | `useVault`, `VaultList`, `PageHeader`, `EmptyState`, `AlertBanner` |
+| `HomeView.vue` | Passwortverwaltung (`/entries`, `/favorites`): Suche/Filter/Sortierung, Liste, Detail, Formular, Löschdialog, Lade-/Leer-/Fehlerzustände. Filter „Tresor“ liegt in der URL (`?vault=…`) | `useVault`, `EntryToolbar`, `EntryList`, `EntryListSkeleton`, `EntryDetail`, `EntryFormDialog`, `ConfirmDialog` |
+| `VaultsView.vue` | Tresore anlegen, umbenennen, löschen (`/vaults`); Name und Beschreibung werden im Browser verschlüsselt | `useVault`, `VaultList`, `VaultFormDialog`, `ConfirmDialog` |
+| `SettingsView.vue` | Benutzerinformationen, Server-Status, Farbschema, Stand der Sicherheitsfunktionen, „Tresor jetzt sperren“. Auch gesperrt erreichbar, enthält keine Tresordaten | `authState`, `getHealth`, `preferences`, `keyManager` |
+| `LoginView.vue` | Anmeldeformular; **Redirect nur auf interne Pfade** | `AuthLayout`, `ApiError`, `login` |
+| `RegisterView.vue` | Registrierung mit clientseitiger Validierung (spiegelt die Backend-Regeln); Hinweis, dass das Masterpasswort separat festgelegt und nie gesendet wird | `AuthLayout`, `ApiError`, `register` |
 
 #### Layout (`components/layout/`)
 
 | Datei | Aufgabe | Imports |
 |---|---|---|
-| `AppLayout.vue` | Rahmen des geschützten Bereichs: Sidebar (auf großen Bildschirmen einklappbar, Zustand in `preferences`), auf Bildschirmen < 860 px ein Drawer (Scrim, Esc, Fokus-Rückgabe, `inert` für den Inhalt), „Zum Inhalt springen“-Link, `<RouterView/>`; lädt beim Mounten die Tresordaten | `SidebarNav`, `AppLogo`, `AppIcon`, `useVault`, `preferences`, `vue-router` |
-| `SidebarNav.vue` | Navigation (Alle Einträge, Favoriten, Tresore, Generator, Einstellungen) mit Zählern, Benutzerkarte, **Abmelden** (`logout()` dann `/login`), Einklappen | `AppIcon`, `AppLogo`, `useVault`, `authState`, `logout`, `initialOf` |
-| `AuthLayout.vue` | Zentrierte Karte mit Logo für Login/Registrierung | `AppLogo` |
+| `AppLayout.vue` | Rahmen des geschützten Bereichs: Sidebar (einklappbar), Drawer auf kleinen Bildschirmen, „Zum Inhalt springen“. **Tresorsperre:** `<RouterView>` wird nur gerendert, wenn der Key-Manager `unlocked` meldet oder die Route `availableLocked` trägt; sonst erscheint `VaultGate`. Damit sind Tresoransichten auch über Seitenleiste, direkte URL und Zurück/Vor nicht erreichbar. Solange nach einer Wiederherstellung aus dem Back/Forward-Cache die Session nicht geprüft ist (`restoring`), bleiben auch die Einstellungen verborgen | `SidebarNav`, `VaultGate`, `keyManager`, `preferences`, `vue-router` |
+| `SidebarNav.vue` | Navigation (Übersicht, Alle Einträge, Favoriten, Tresore, Einstellungen) mit Zählern, Benutzerkarte (während der Session-Prüfung nach einer Wiederherstellung verborgen), „Sperren“, **Abmelden** (`keyManager.reset()`, dann `logout()` und `/login`) | `useVault`, `authState`, `logout`, `keyManager` |
+| `AuthLayout.vue` | Rahmen für Anmeldung und Registrierung | `AppLogo` |
 
 #### Gemeinsame Komponenten (`components/common/`)
 
@@ -627,25 +703,27 @@ Die Typen-Erweiterung `RouteMeta` (`requiresAuth`, `guestOnly`, `scope`) steht i
 | `AppIcon.vue` | Inline-SVG (kein Inline-Style, CSP-konform) | `icons.ts` |
 | `AppLogo.vue` | Logo-SVG und Name | – |
 | `AlertBanner.vue` | Hinweisbox (`info`/`warning`/`error`/`success`), `role="alert"` bei Fehlern | `AppIcon` |
-| `BaseDialog.vue` | Modaler Dialog auf Basis des nativen `<dialog>` (Fokusfalle, Esc, inerter Hintergrund). Inhalt wird nur bei geöffnetem Dialog gerendert; Varianten `center` und `side` | `AppIcon` |
+| `BaseDialog.vue` | Modaler Dialog auf Basis des nativen `<dialog>` (Fokusfalle, Esc, inerter Hintergrund) | `AppIcon` |
 | `ConfirmDialog.vue` | Bestätigungsdialog (Löschen), Fehleranzeige, „Bitte warten“-Zustand | `BaseDialog` |
-| `EmptyState.vue` | Leerer Zustand mit Icon, Text, optionaler Aktion | `AppIcon`, `icons` |
+| `EmptyState.vue` | Leerer Zustand mit Icon, Text, optionaler Aktion | `AppIcon` |
 | `PageHeader.vue` | Überschrift, Untertitel, Aktions-Slot | – |
-| `CopyButton.vue` | Kopieren mit Rückmeldung (Häkchen, `aria-live`), meldet Fehler per Event | `clipboard`, `AppIcon` |
-| `PasswordField.vue` | Passwortfeld mit Anzeigen/Verbergen (`aria-pressed`), optional schreibgeschützt + kopierbar; `autocomplete="off"` | `AppIcon`, `CopyButton` |
-| `StrengthMeter.vue` | Stärkeanzeige aus Entropie-Bits | `passwordGenerator` (`strengthOf`) |
+| `CopyButton.vue` | Kopieren mit Rückmeldung (`aria-live`) | `clipboard`, `AppIcon` |
+| `PasswordField.vue` | Passwortfeld mit Anzeigen/Verbergen, optional schreibgeschützt + kopierbar, optional Generator | `AppIcon`, `CopyButton`, `PasswordGenerator` |
+| `PasswordGenerator.vue` | Kompakter Generator am Passwortfeld (Länge, Zeichenarten, Stärke) | `passwordGenerator`, `StrengthMeter`, `AppIcon` |
+| `StrengthMeter.vue` | Stärkeanzeige aus Entropie-Bits | `passwordGenerator` |
 
 #### Tresor-Komponenten (`components/vault/`)
 
 | Datei | Aufgabe | Imports |
 |---|---|---|
-| `DemoBanner.vue` | Dauerhafter Hinweis „Demo-Modus – keine Verschlüsselung, keine Speicherung“ | `AlertBanner` |
-| `EntryToolbar.vue` | Suchfeld, Tresor-Filter, Sortierung, „Nur Favoriten“ (`defineModel`); exportiert Typ `SortMode` | `AppIcon`, `types/vault` |
-| `EntryList.vue` | Liste der Einträge | `EntryListItem` |
-| `EntryListItem.vue` | Eine Zeile: Avatar (CSS-Klassen statt Inline-Style), Name, Benutzername, Host, Tresor-Badge, Favoriten-Stern (eigener Button) | `AppIcon`, `hostnameOf`, `initialOf` |
+| `VaultGate.vue` | Masterpasswort einrichten (mit Bestätigung, Stärkehinweis und ausdrücklicher Bestätigung, dass Vergessen Datenverlust bedeutet) bzw. entsperren; Lade- und Fehlerzustand. Zeigt keine Tresordaten | `keyManager`, `PasswordField`, `AlertBanner`, `estimatePasswordBits` |
+| `VaultList.vue` | Liste der Tresore mit Eintragsanzahl; Klick öffnet die gefilterte Eintragsliste | `AppIcon`, `vue-router` |
+| `VaultFormDialog.vue` | Tresor anlegen oder umbenennen | `BaseDialog` |
+| `EntryToolbar.vue` | Suchfeld, Tresor-Filter, Sortierung, „Nur Favoriten“; exportiert Typ `SortMode` | `AppIcon` |
+| `EntryList.vue`, `EntryListItem.vue` | Liste der Einträge, eine Zeile mit Avatar, Name, Benutzername, Host, Tresor-Badge, Favoriten-Stern | `AppIcon`, `hostnameOf` |
 | `EntryListSkeleton.vue` | Ladeplatzhalter | – |
-| `EntryDetail.vue` | Detailansicht: Benutzername (kopieren), Passwort (anzeigen/kopieren), Website (nur sicherer Link, `rel="noopener noreferrer"`), Notizen als reiner Text (`pre-wrap`), Bearbeiten/Löschen/Favorit | `PasswordField`, `CopyButton`, `AlertBanner`, `AppIcon`, `safeHref`, `hostnameOf`, `formatDateTime` |
-| `EntryForm.vue` | Formular (Name, Benutzername, Passwort, URL, Tresor, Notizen) mit Validierung (Längenlimits, nur `http(s)`-URL), Demo-Warnung, `aria-invalid`/`aria-describedby` | `PasswordField`, `AlertBanner`, `parseHttpUrl`, `types/vault` |
+| `EntryDetail.vue` | Detailansicht: Benutzername und Passwort kopieren, Website nur als sicherer Link (`rel="noopener noreferrer"`), Notizen als reiner Text | `PasswordField`, `CopyButton`, `safeHref`, `formatDateTime` |
+| `EntryForm.vue` | Formular (Name, Benutzername, Passwort, URL, Tresor, Notizen) mit Validierung (Längenlimits, nur `http(s)`-URL) | `PasswordField`, `AlertBanner`, `parseHttpUrl` |
 | `EntryFormDialog.vue` | `BaseDialog` + `EntryForm`; Zustand entsteht bei jedem Öffnen neu | `BaseDialog`, `EntryForm` |
 
 #### Styles (`assets/styles/`)
@@ -683,40 +761,65 @@ Sicherheitslogik mit der Datenbank; `api/*` enthält die Endpunkte; `db/*` kennt
 ### 6.2 Frontend
 
 ```
-index.html ─► main.ts ─┬─► App.vue ─► router/index.ts ─┬─► services/auth.ts ─► services/api.ts
-                       ├─► services/preferences.ts      ├─► AppLayout ─► SidebarNav ─► useVault ─► services/vault/index ─► demoVaultRepository
-                       ├─► services/api.ts              │                                │                  └─► vaultRepository (Interface)
-                       └─► services/auth.ts             │                                └─► services/auth.ts (authState, logout)
-                                                        └─► Views
-Views:  HomeView ─► useVault, Entry*-Komponenten, BaseDialog/ConfirmDialog, utils/format
-        VaultsView ─► useVault        GeneratorView ─► passwordGenerator, clipboard
-        SettingsView ─► api (getHealth), auth, preferences
-        LoginView / RegisterView ─► AuthLayout, api (ApiError), auth
+index.html ─► main.ts ─┬─► App.vue ─► router/index.ts ─► router/routes.ts ─┬─► services/auth.ts ─► services/api.ts
+                       ├─► services/preferences.ts                         ├─► LandingView, LoginView, RegisterView
+                       ├─► services/api.ts                                 └─► AppLayout ─┬─► SidebarNav
+                       └─► services/auth.ts                                               ├─► VaultGate ─► keyManager
+                                                                                          └─► <RouterView> (nur entsperrt
+                                                                                               oder availableLocked) ─► Views
+Views/Komponenten ─► composables/useVault ─┬─► services/vault/keyManager ─┬─► crypto/ (Argon2id-Worker, Key-Wrapping)
+                                           │                              ├─► services/vault/vaultApi ─► services/api.ts
+                                           │                              └─► services/auth.ts (authState)
+                                           └─► services/vault/index ─► encryptedVaultRepository ─┬─► crypto/ (AES-GCM, AAD)
+                                                                                                 └─► vaultApi ─► api.ts
 ```
 
-Einseitige Abhängigkeiten, die die Austauschbarkeit sichern: Komponenten importieren **nie** `api.ts` oder das Repository
-direkt, sondern nur `useVault`. `useVault` kennt nur das Interface (`VaultRepository`) und die Factory
-(`services/vault/index.ts`).
+Einseitige Abhängigkeiten: Komponenten importieren **nie** `api.ts`, `crypto/` oder das Repository direkt, sondern nur
+`useVault` (und für Einrichten, Entsperren und Sperren den `keyManager`). Nur Key-Manager und Repository berühren
+Schlüsselmaterial; den Schlüssel selbst hält ausschließlich der Key-Manager.
 
 ---
 
-## 7. Wo die Verschlüsselung später andockt
+## 7. Ablauf im Browser: Masterpasswort, Sperre, Tresorzugriff
 
-Die Architektur ist so angelegt, dass die Oberfläche unverändert bleiben kann. Notwendig sind:
+```
+Anmeldung ─► keyManager: GET /api/key-bundle
+               ├─ kein Paket ─► setup-required ─► VaultGate „Masterpasswort einrichten“ ─► POST /api/key-bundle ─► unlocked
+               └─ Paket      ─► locked         ─► VaultGate „Entsperren“ ─► Argon2id + Entpacken ───────────────────► unlocked
+unlocked ─► useVault.reload ─► Repository lädt und entschlüsselt Tresore und Einträge
+unlocked ─► Sperre (Knopf, 5 min Inaktivität, Rückkehr nach Ablauf in den Vordergrund) ─► locked: Schlüssel und Daten verworfen
+jeder Zustand ─► Abmelden oder Benutzerwechsel ─► reset: Schlüssel und Daten verworfen
+angemeldet ─► Seite verlassen (pagehide) ─► sofort gesperrt, Daten verworfen, restoring
+restoring ─► Rückkehr aus dem Back/Forward-Cache (pageshow, persisted) ─► GET /api/auth/me
+               ├─ 401            ─► reset ─► Anmeldung
+               ├─ gültig         ─► Schlüsselpaket des (ggf. neuen) Benutzers ─► locked
+               └─ nicht erreichbar ─► error „bleibt gesperrt“ ─► „Erneut versuchen“ prüft erneut
+```
 
-**Frontend**
-1. `services/crypto/` (neu): Schlüsselableitung (Argon2id-WASM → KEK), Erzeugen/Umhüllen des Vault Keys, AES-256-GCM
-   (Web Crypto, 12-Byte-Nonce pro Verschlüsselung, 16-Byte-Tag getrennt vom Chiffretext ablegen). Der Vault Key bleibt nur im RAM.
-2. `services/vault/encryptedVaultRepository.ts` (neu): implementiert `VaultRepository`; verschlüsselt den Eintrag
-   (JSON mit Name, Benutzername, Passwort, URL, Notizen) und spricht mit der Tresor-API über `api.ts` (CSRF ist dort bereits geregelt).
-3. `services/vault/index.ts`: statt `createDemoVaultRepository()` die verschlüsselte Variante liefern, `isDemo=false`,
-   `isEncrypted=true` (der Demo-Banner verschwindet dann automatisch).
-4. `SettingsView.vue`: den Bereich „Master-Passwort einrichten“ aktivieren; eine Entsperr-Ansicht ergänzen.
-   Ein neuer Router-Guard kann „Tresor gesperrt“ abbilden.
-5. HTTPS ist Voraussetzung, weil `crypto.subtle` nur in sicheren Kontexten existiert.
+Die Sperre ist dreifach abgesichert:
 
-**Backend** (seit KAN-39 umgesetzt, siehe Abschnitt 9): `schemas/vault.py`, `api/keys.py`, `api/vaults.py`, `api/entries.py`, Registrierung in `main.py`.
-`UserOut` gibt die Schlüsselfelder weiterhin bewusst **nicht** aus; das Schlüsselpaket gibt es nur über `/api/key-bundle`. Ob das ER-Modell final ist, steht laut `CLAUDE.md` noch aus.
+1. **Darstellung:** `AppLayout` rendert Tresoransichten nur im Zustand `unlocked`; sonst erscheint `VaultGate`, egal über
+   welchen Weg (Seitenleiste, direkte URL, Zurück/Vor, Neuladen) die Route erreicht wurde. Nur Seiten mit
+   `meta.availableLocked` (derzeit die Einstellungen) sind gesperrt erreichbar; sie enthalten keine Tresordaten und
+   bleiben während der Session-Prüfung nach einer Wiederherstellung ebenso verborgen wie der Benutzername.
+2. **Zustand:** `useVault` lädt nur entsperrt und leert über `keyManager.onLock` beim Sperren alle Daten.
+3. **Datenzugriff:** Jede Repository-Operation verlangt eine gültige `KeySession` und prüft sie vor der ersten Anfrage und
+   nach jedem asynchronen Schritt (`assertCurrent`). Gesperrt erreicht keine Anfrage die Tresor-API; wird während einer
+   Operation gesperrt, wird ihr Ergebnis verworfen (Epochenvergleich).
+
+**Back/Forward-Cache:** Browser können eine verlassene Seite samt Arbeitsspeicher einfrieren und bei „Zurück“/„Vor“
+wiederherstellen; dabei laufen weder Router-Guard noch Neuladen. Deshalb sperrt der Key-Manager bei `pagehide` synchron
+und prüft bei `pageshow` mit `persisted = true` zuerst die Session (Ablauf oben). Interne Navigation über den Vue Router
+löst kein `pagehide` aus und sperrt nicht.
+
+Der Router erzwingt nur die Anmeldung, nicht die Tresorsperre: ein Guard sähe einen späteren Sperrzeitpunkt nicht, die
+Prüfung in Layout und Repository dagegen schon. Regressionstests dazu: `router/__tests__/vaultLock.test.ts`, `router/__tests__/pageRestore.test.ts`,
+`services/vault/__tests__/encryptedVaultRepository.test.ts` und `services/vault/__tests__/keyManager.test.ts`
+(`TESTBERICHT.md`, Abschnitt 8).
+
+**Backend** (seit KAN-39, siehe Abschnitt 9): `schemas/vault.py`, `api/keys.py`, `api/vaults.py`, `api/entries.py`,
+Registrierung in `main.py`. `UserOut` gibt die Schlüsselfelder weiterhin bewusst **nicht** aus; das Schlüsselpaket gibt
+es nur über `/api/key-bundle`. Ob das ER-Modell final ist, steht laut `CLAUDE.md` noch aus.
 
 ---
 
@@ -724,26 +827,32 @@ Die Architektur ist so angelegt, dass die Oberfläche unverändert bleiben kann.
 
 | # | Punkt | Auswirkung / Empfehlung |
 |---|---|---|
-| 1 | **Tresor-API vorhanden, Oberfläche nicht angebunden** | Die Oberfläche nutzt weiter das Demo-Repository (nur RAM); selbst angelegte Einträge werden nicht gespeichert. Es fehlen Masterpasswort-Dialog, Schlüsselverwaltung und ein produktives `VaultRepository`. Echte Zugangsdaten gehören nicht in die Demo |
-| 2 | `README.md` ist veraltet | Sie nennt Registrierung/Anmeldung und HTTPS „nicht umgesetzt“, obwohl beides existiert, und beschreibt das Frontend noch als „Startseite“. Ändern nur auf Auftrag |
+| 1 | **Masterpasswort ändern, Wiederherstellung, 2FA fehlen** | Ein vergessenes Masterpasswort bedeutet Datenverlust. Es gibt keine Wiederherstellung |
+| 2 | Keine tabübergreifende Sperre | Andere Tabs sperren erst bei der nächsten Serveranfrage, beim Neuladen oder durch die Auto-Sperre |
 | 3 | `users.locked_until` fehlt in `migrations/001…` | Bei einer Datenbank, die vor dieser Spalte angelegt wurde, würde die Anmeldung mit einem SQL-Fehler scheitern. Mit `SHOW COLUMNS` prüfen (Abschnitt 5.2); falls sie fehlt, eine idempotente Migration (`ADD COLUMN IF NOT EXISTS locked_until DATETIME NULL`) ergänzen |
-| 4 | HTTP ohne TLS | Ohne Zertifikat in `ssl/` läuft nur HTTP; Cookie und Login-Passwort sind im Netz lesbar. Bei HTTPS zwingend `COOKIE_SECURE=true` setzen (Standard `false`) |
-| 5 | Rate-Limiter nur im RAM | Zähler gehen beim Neustart verloren und gelten pro Worker. Bei mehr als einem Uvicorn-Worker wäre ein gemeinsamer Speicher nötig (siehe Docstring in `rate_limit.py`) |
-| 6 | Client-IP-Vertrauen | `_client_ip` nimmt den **letzten** `X-Forwarded-For`-Eintrag. Das stimmt nur, solange ausschließlich Apache das Backend erreicht (so ist es: Port 8000 wird nicht veröffentlicht) |
+| 4 | HTTP ohne TLS | Die Basis-`compose.yaml` läuft ohne Zertifikat nur über HTTP; Cookie und Login-Passwort sind dann im Netz lesbar, und Web Crypto fehlt außerhalb von `localhost`. Produktiv das Overlay `infra/compose.tailnet.yaml` verwenden (setzt `COOKIE_SECURE=true`) |
+| 5 | Rate-Limiter nur im RAM | Zähler gehen beim Neustart verloren und gelten pro Worker (siehe Docstring in `rate_limit.py`) |
+| 6 | Client-IP-Vertrauen | `_client_ip` nimmt den **letzten** `X-Forwarded-For`-Eintrag. Das stimmt nur, solange ausschließlich Apache das Backend erreicht |
 | 7 | Frontend ist im Image eingebacken | Codeänderungen sind erst nach `docker compose up -d --build frontend` sichtbar |
-| 8 | Nur Tests mit echter DB | Die Backend-Tests brauchen eine MariaDB mit der Datenbank `pivault_test` und brechen sonst absichtlich ab. Es gibt noch keine Frontend-Tests |
-| 9 | Prüfsumme schützt nur vor Beschädigung | `backup.sh`/`restore.sh` prüfen Integrität, nicht Authentizität: Wer Backup **und** `.sha256` austauschen kann, wird nicht erkannt |
-| 10 | Migration 002 ist auf dem Raspberry Pi noch nicht ausgeführt | Vorgehen in Abschnitt 11; sie bricht ab, wenn schon Tresordaten oder Schlüsselpakete existieren |
+| 8 | Tests | Backend-Tests brauchen eine MariaDB mit der Datenbank `pivault_test` und brechen sonst absichtlich ab. Frontend: 384 Tests mit Vitest (`npm test`), davon 26 Regressionstests für die Tresorsperre bei Navigation und 17 für Seite verlassen/Back/Forward-Cache |
+| 9 | Prüfsumme schützt nur vor Beschädigung | `backup.sh`/`restore.sh` prüfen Integrität, nicht Authentizität |
+| 10 | Migration 002 und KAN-41 auf dem Raspberry Pi noch nicht ausgeführt | Geplant für das kontrollierte Abnahme-Deployment (`docs/Infrastruktur-Abnahme.md`); Migration 002 bricht ab, wenn schon Tresordaten oder Schlüsselpakete existieren |
 | 11 | Revision schützt nicht vor Rollback durch den Server | Ein bösartiger Server könnte einen älteren, gültigen Chiffretext zurückspielen (das AAD bindet an den Ort, nicht an den Zeitpunkt); Abschnitt 10 |
+| 12 | Keine lokale Begrenzung der Entsperrversuche | Jeder Versuch kostet eine Argon2id-Ableitung; gegen Offline-Angriffe hilft eine Begrenzung ohnehin nicht |
+| 13 | `vault_entries.is_favorite` ungenutzt | Der Favorit steht verschlüsselt im Eintrag; die Spalte bleibt `NULL` |
+| 14 | Netzwerkfehler bei `/api/auth/me` | gelten als abgemeldet (sicherer Fehlerfall, wirkt aber wie ein Logout) |
+| 15 | CSP ohne eigene `worker-src` | Chromium nutzt `script-src 'self'` für den KDF-Worker; Firefox und Safari sind noch zu prüfen |
+| 16 | Argon2id-Laufzeit | läuft als JavaScript im Worker; die Entsperrdauer auf dem leistungsschwächsten Zielgerät ist noch zu messen |
+| 17 | Datenbankverschlüsselung (KAN-41) | Liegen Schlüsseldatei und Daten auf derselben Speicherkarte, schützt sie nur eingeschränkt gegen Datenträgerdiebstahl |
+| 18 | Back/Forward-Cache (behoben) | Browser stellten eine verlassene, entsperrte Seite per „Zurück“ samt entschlüsselten Daten wieder her, auch nach dem Abmelden. Behoben durch Sperren bei `pagehide` und Session-Prüfung bei `pageshow` (`TESTBERICHT.md`, Abschnitt 8.3). Verbleibend: Zwischen Einfrieren und Wiederherstellen liegen der verworfene Schlüssel und die Daten nicht mehr im Anwendungszustand, ihre Freigabe im Speicher steuert aber der Browser (wie bei jeder Sperre, Abschnitt 3.4). Ergänzend empfohlen, mit dem Infrastruktur-Team abzustimmen: `Cache-Control: no-store` für das HTML-Dokument; Firefox legt solche Seiten nicht in den Back/Forward-Cache, Chrome nur, solange sich keine Cookies geändert haben (also nicht nach Abmelden oder Anmelden). Allein reicht der Header nicht |
 
 ---
 
 ## 9. REST-API für Schlüsselpaket, Tresore und Einträge (KAN-39)
 
-Stand: Implementierung auf dem Branch `feature/KAN-39-rest-api`. Das Backend speichert und liefert **ausschließlich
-Chiffretext**. Es kennt weder das Masterpasswort noch den entpackten Tresorschlüssel noch unverschlüsselte Einträge.
-Die Oberfläche ist noch **nicht** angebunden (kein Masterpasswort-Dialog, kein produktives `VaultRepository`, das
-Demo-Repository bleibt); die API ist durch Tests abgesichert, aber im Frontend ungenutzt.
+Eingeführt mit KAN-39. Das Backend speichert und liefert **ausschließlich Chiffretext**. Es kennt weder das
+Masterpasswort noch den entpackten Tresorschlüssel noch unverschlüsselte Einträge. Das Frontend nutzt die API über
+`services/vault/vaultApi.ts` (Key-Manager und verschlüsseltes Repository, Abschnitt 7).
 
 ### 9.1 Allgemeine Regeln
 
@@ -942,7 +1051,7 @@ OpenSSL/Node (`aes-256-gcm`) mit Schlüsselbytes `00…1f`, Nonce `a0…ab`, Kla
 
 **Änderung gegenüber der ersten Fassung (KAN-44).** Das alte AAD hatte 18 Byte (`PVLT`, Version, Zweck, dann `userId`, `vaultId`, `entryId` als je 4 Byte). Mit KAN-39 sind Tresor- und Eintrags-ID UUIDs (je 16 Byte); die Benutzer-ID
 bleibt 4 Byte. Die Formatversion bleibt **1**, weil nachweislich keine Daten im alten Format existieren: Kein Code hat je ein Schlüsselpaket, einen Tresor oder einen Eintrag gespeichert
-(die Tresor-API gab es nicht, das Frontend nutzt das Demo-Repository im RAM); die Entwicklungsdatenbank hat 0 Tresore, 0 Einträge und keine Schlüsselpakete; und die Migration 002 **bricht ab**,
+(die Tresor-API gab es damals nicht, das Frontend nutzte ein Demo-Repository im RAM); die Entwicklungsdatenbank hatte 0 Tresore, 0 Einträge und keine Schlüsselpakete; und die Migration 002 **bricht ab**,
 falls doch Tresore, Einträge oder ein Schlüsselpaket vorhanden sind (Abschnitt 11). Das alte Format wird nirgends mehr gelesen. Alle Tests und Referenzvektoren wurden auf das neue AAD umgestellt.
 
 ---
