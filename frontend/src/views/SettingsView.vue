@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import AlertBanner from '@/components/common/AlertBanner.vue'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import type { IconName } from '@/components/common/icons'
 import { getHealth } from '@/services/api'
 import { authState } from '@/services/auth'
 import { setTheme, themeState, type ThemePreference } from '@/services/preferences'
+import { keyManager } from '@/services/vault/keyManager'
 
 const themes: { value: ThemePreference; label: string }[] = [
   { value: 'dark', label: 'Dunkel' },
@@ -24,31 +25,48 @@ onMounted(async () => {
   }
 })
 
-// Vorbereitete Bereiche; nichts davon ist aktiv
-const planned: { icon: IconName; title: string; text: string }[] = [
+// Die Einstellungen sind auch bei gesperrtem Tresor erreichbar; sie enthalten keine Tresordaten.
+const keyStatus = computed(() => keyManager.state.status)
+const masterState = computed(() => {
+  if (keyStatus.value === 'setup-required') return 'Nicht eingerichtet'
+  if (['locked', 'unlocking', 'unlocked'].includes(keyStatus.value)) return 'Eingerichtet'
+  return 'Unbekannt'
+})
+
+// Sicherheitsfunktionen: Stand dieser Version
+const security = computed<{ icon: IconName; title: string; text: string; state: string }[]>(() => [
   {
     icon: 'lock',
-    title: 'Master-Passwort einrichten',
-    text: 'Das Master-Passwort schützt später deinen Tresor und verlässt nie deinen Browser.',
+    title: 'Masterpasswort',
+    text: 'Verschlüsselt deinen Tresor im Browser (Argon2id, AES-256-GCM) und wird nie an den Server gesendet.',
+    state: masterState.value,
   },
   {
-    icon: 'shield',
+    icon: 'clock',
     title: 'Automatische Sperre',
-    text: 'Tresor nach einer Zeit der Inaktivität automatisch sperren.',
+    text: 'Der Tresor wird nach 5 Minuten ohne Aktivität, beim Abmelden und beim Neuladen der Seite gesperrt.',
+    state: 'Aktiv',
+  },
+  {
+    icon: 'key',
+    title: 'Masterpasswort ändern',
+    text: 'Den Tresorschlüssel mit einem neuen Masterpasswort neu verpacken.',
+    state: 'Noch nicht verfügbar',
   },
   {
     icon: 'user',
     title: 'Zwei-Faktor-Authentifizierung',
     text: 'Zusätzlicher Schutz bei der Anmeldung am Server.',
+    state: 'Noch nicht verfügbar',
   },
-]
+])
 </script>
 
 <template>
   <div class="page">
     <PageHeader title="Einstellungen" />
 
-    <section class="card section" aria-labelledby="set-user">
+    <section class="section" aria-labelledby="set-user">
       <h2 id="set-user">Benutzerinformationen</h2>
       <dl v-if="authState.user" class="info">
         <div><dt>Benutzername</dt><dd>{{ authState.user.username }}</dd></div>
@@ -57,7 +75,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
           <dt>E-Mail-Adresse</dt>
           <dd>
             {{ authState.user.email }}
-            <span class="badge" :class="authState.user.email_verified ? 'badge--accent' : 'badge--warning'">
+            <span class="status status--line" :class="authState.user.email_verified ? 'status--ok' : 'status--warn'">
               {{ authState.user.email_verified ? 'Bestätigt' : 'Nicht bestätigt' }}
             </span>
           </dd>
@@ -66,7 +84,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
           <dt>Server</dt>
           <dd role="status">
             <template v-if="backendStatus === 'checking'">wird geprüft …</template>
-            <span v-else class="badge" :class="backendStatus === 'ok' ? 'badge--accent' : 'badge--danger'">
+            <span v-else class="status" :class="backendStatus === 'ok' ? 'status--ok' : 'status--error'">
               {{ backendStatus === 'ok' ? 'Erreichbar' : 'Nicht erreichbar' }}
             </span>
           </dd>
@@ -74,7 +92,7 @@ const planned: { icon: IconName; title: string; text: string }[] = [
       </dl>
     </section>
 
-    <section class="card section" aria-labelledby="set-design">
+    <section class="section" aria-labelledby="set-design">
       <h2 id="set-design">Design</h2>
       <fieldset class="themes">
         <legend class="field__label">Farbschema</legend>
@@ -93,25 +111,31 @@ const planned: { icon: IconName; title: string; text: string }[] = [
       <p class="field__hint">Die Auswahl wird nur in diesem Browser gespeichert.</p>
     </section>
 
-    <section class="card section" aria-labelledby="set-security">
-      <div class="section__head">
-        <h2 id="set-security">Sicherheit</h2>
-        <span class="badge badge--warning">Noch nicht verfügbar</span>
-      </div>
-      <AlertBanner variant="warning">
-        Die clientseitige Verschlüsselung und das Master-Passwort sind noch nicht umgesetzt. Die Tresordaten dieser
-        Oberfläche sind Demo-Daten und werden nicht geschützt gespeichert.
-      </AlertBanner>
+    <section class="section" aria-labelledby="set-security">
+      <h2 id="set-security">Sicherheit</h2>
       <ul class="planned">
-        <li v-for="item in planned" :key="item.title" class="planned__item">
-          <span class="planned__icon"><AppIcon :name="item.icon" :size="20" /></span>
+        <li v-for="item in security" :key="item.title" class="planned__item">
+          <AppIcon :name="item.icon" :size="18" class="planned__icon" />
           <span class="planned__text">
             <span class="planned__title">{{ item.title }}</span>
             <span class="planned__desc">{{ item.text }}</span>
           </span>
-          <button type="button" class="btn btn--sm" disabled>Noch nicht verfügbar</button>
+          <span class="planned__state">{{ item.state }}</span>
         </li>
       </ul>
+      <p class="field__hint">
+        Ein vergessenes Masterpasswort kann nicht wiederhergestellt werden; die verschlüsselten Daten sind dann verloren.
+      </p>
+      <div>
+        <button v-if="keyStatus === 'unlocked'" type="button" class="btn btn--sm" @click="keyManager.lock()">
+          <AppIcon name="lock" :size="16" />Tresor jetzt sperren
+        </button>
+        <RouterLink v-else :to="{ name: 'dashboard' }" class="btn btn--sm">
+          <AppIcon name="lock" :size="16" />{{
+            keyStatus === 'setup-required' ? 'Masterpasswort einrichten' : 'Tresor entsperren'
+          }}
+        </RouterLink>
+      </div>
     </section>
   </div>
 </template>
@@ -121,21 +145,18 @@ const planned: { icon: IconName; title: string; text: string }[] = [
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-  max-width: 48rem;
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
 }
 
-.section__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
+.section h2 {
+  font-size: 0.95rem;
 }
 
 .info {
@@ -154,6 +175,27 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 .info dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.status {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.status--line {
+  display: block;
+}
+
+.status--ok {
+  color: var(--success);
+}
+
+.status--warn {
+  color: var(--warning);
+}
+
+.status--error {
+  color: var(--danger);
 }
 
 .themes {
@@ -200,30 +242,20 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 }
 
 .planned {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .planned__item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-4);
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-md);
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--border);
 }
 
 .planned__icon {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  color: var(--text-muted);
+  color: var(--text-faint);
 }
 
 .planned__text {
@@ -235,10 +267,17 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 
 .planned__title {
   font-weight: 600;
+  font-size: 0.925rem;
 }
 
 .planned__desc {
   color: var(--text-muted);
   font-size: 0.85rem;
+}
+
+.planned__state {
+  color: var(--text-faint);
+  font-size: 0.8rem;
+  white-space: nowrap;
 }
 </style>

@@ -1,0 +1,10 @@
+[mariadb]
+plugin_load_add=file_key_management
+file_key_management=FORCE_PLUS_PERMANENT
+file_key_management_filename=/run/keys/mariadb.keys
+innodb_encrypt_tables=FORCE
+innodb_encrypt_log=ON
+innodb_encrypt_temporary_tables=ON
+encrypt_tmp_files=ON
+aria_encrypt_tables=ON
+encrypt_binlog=ON

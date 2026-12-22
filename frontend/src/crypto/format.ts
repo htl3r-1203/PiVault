@@ -11,9 +11,9 @@
 // Das entspricht den getrennten Spalten in database/schema.sql (Nonce 12 B, Tag 16 B per CHECK).
 // Web Crypto liefert Chiffretext und Tag zusammen (Chiffretext || Tag); aesGcm.ts trennt sie.
 //
-// OFFEN (Abstimmung KAN-39/KAN-41, Schritt 5): Das Schema hat keine Spalte für die Formatversion. Sie ist
-// aber Teil des AAD, die Entschlüsselung muss sie also kennen. Entweder kommt eine Spalte hinzu oder die
-// Persistenzschicht speichert die Version über serializeBlob() (siehe unten) mit.
+// Formatversion: Sie ist Teil des AAD, die Entschlüsselung muss sie also kennen. Seit KAN-39 hat jede
+// Tresor- und Eintragszeile die Spalte format_version (database/schema.sql). Für das Schlüsselpaket
+// gilt kdfParams.v (siehe keyWrap.ts).
 //
 // ---------------------------------------------------------------------------------------------------
 // Serialisierung (Einzelblock, z. B. für JSON/Transport)
@@ -24,14 +24,20 @@
 //   Letzte 16     Tag
 //
 // ---------------------------------------------------------------------------------------------------
-// AAD v1 (kanonisch, feste Länge 18 Byte, keine Texte, daher keine Mehrdeutigkeit)
+// AAD v1 (kanonisch, feste Länge 42 Byte, keine Texte, daher keine Mehrdeutigkeit)
 // ---------------------------------------------------------------------------------------------------
 //   Byte  0..3   Magic "PVLT" (0x50 0x56 0x4C 0x54)
 //   Byte  4      Formatversion (u8)
 //   Byte  5      Zweck (u8): 1 vault-key, 2 vault-name, 3 vault-description, 4 entry
-//   Byte  6..9   userId  (u32, Big Endian)
-//   Byte 10..13  vaultId (u32, Big Endian; 0, wenn der Zweck keine Tresor-ID hat)
-//   Byte 14..17  entryId (u32, Big Endian; 0, wenn der Zweck keine Eintrags-ID hat)
+//   Byte  6..9   userId  (u32, Big Endian, positiv)
+//   Byte 10..25  vaultId (16 Rohbytes der UUIDv4, in Textreihenfolge von links nach rechts;
+//                         16 Nullbytes, wenn der Zweck keine Tresor-ID hat)
+//   Byte 26..41  entryId (16 Rohbytes der UUIDv4, Reihenfolge wie vaultId;
+//                         16 Nullbytes, wenn der Zweck keine Eintrags-ID hat)
+//
+// Beispiel (Zweck entry, Benutzer 1, Tresor 11111111-1111-4111-8111-111111111111,
+// Eintrag 22222222-2222-4222-8222-222222222222):
+//   50564c54 01 04 00000001 11111111111141118111111111111111 22222222222242228222222222222222
 //
 // Das AAD wird nicht gespeichert, sondern bei Ver- und Entschlüsselung aus dem Kontext neu berechnet.
 // Der GCM-Tag deckt es mit ab: Ändert jemand Version, Zweck oder IDs, oder verschiebt der Server einen
@@ -40,15 +46,21 @@
 // Stands desselben Eintrags (Rollback).
 //
 // Pro Zweck sind genau die IDs Pflicht, die in PURPOSES (unten) festgelegt sind; alle anderen müssen fehlen.
-// IDs sind positive Ganzzahlen bis 2^32-1 (INT UNSIGNED der Datenbank).
+// userId ist eine positive Ganzzahl bis 2^32-1 (INT UNSIGNED der Datenbank, vom Server vergeben).
+// vaultId und entryId sind UUIDv4 in kanonischer Textform (siehe uuid.ts), vom Client VOR dem
+// Verschlüsseln erzeugt. Die Nil-UUID ist ungültig, damit "keine ID" (Nullbytes) und "ID" nie verwechselt
+// werden können.
 //
-// OFFEN: Beim erstmaligen Anlegen eines Eintrags ist die entryId (AUTO_INCREMENT) noch nicht bekannt.
-// Wie das gelöst wird (Server vergibt die ID vorab, oder Eintrags-ID wird clientseitig erzeugt), klärt
-// sich mit KAN-39/KAN-41.
+// ÄNDERUNG GEGENÜBER DER ERSTEN FASSUNG (KAN-44, 18 Byte mit u32-IDs): Mit KAN-39 wechseln Tresor- und
+// Eintrags-IDs von AUTO_INCREMENT-Ganzzahlen auf clientseitige UUIDs. Die Formatversion bleibt 1, weil
+// nachweislich keine Daten im alten Format existieren: Es gab keinen Code, der Schlüsselpakete, Tresore
+// oder Einträge gespeichert hat, und die Migration 002 bricht ab, falls doch Zeilen oder Schlüsselpakete
+// vorhanden sind (database/migrations/002_uuid_ids_revision.sql).
 
 import { assertBytes, base64urlDecode, base64urlEncode } from './encoding'
 import { CryptoFormatError } from './errors'
 import { NONCE_BYTES } from './random'
+import { UUID_BYTES, isUuidV4, uuidToBytes } from './uuid'
 
 export { NONCE_BYTES }
 
@@ -69,17 +81,17 @@ export const TAG_BYTES = 16
 export const MAX_PLAINTEXT_BYTES = 256 * 1024
 
 const AAD_MAGIC = [0x50, 0x56, 0x4c, 0x54] // "PVLT"
-export const AAD_BYTES = 18
-const MAX_ID = 0xffffffff
+export const AAD_BYTES = 6 + 4 + 2 * UUID_BYTES // 42
+const MAX_USER_ID = 0xffffffff
 
 export type EncryptionPurpose = 'vault-key' | 'vault-name' | 'vault-description' | 'entry'
 
 /** Wo ein Chiffretext hingehört. Wird als AAD authentifiziert. */
 export type EncryptionContext =
   | { purpose: 'vault-key'; userId: number }
-  | { purpose: 'vault-name'; userId: number; vaultId: number }
-  | { purpose: 'vault-description'; userId: number; vaultId: number }
-  | { purpose: 'entry'; userId: number; vaultId: number; entryId: number }
+  | { purpose: 'vault-name'; userId: number; vaultId: string }
+  | { purpose: 'vault-description'; userId: number; vaultId: string }
+  | { purpose: 'entry'; userId: number; vaultId: string; entryId: string }
 
 export interface EncryptedBlob {
   version: number
@@ -119,21 +131,29 @@ function writeUint32(target: Uint8Array, offset: number, value: number): void {
   target[offset + 3] = value & 255
 }
 
-function idValue(context: Record<string, unknown>, field: string, required: boolean): number {
-  const value = context[field]
-  if (!required) {
-    if (value !== undefined) throw new CryptoFormatError('Der Kontext enthält eine ID, die für diesen Zweck nicht erlaubt ist.')
-    return 0
-  }
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_ID) {
-    throw new CryptoFormatError('Der Kontext enthält eine ungültige oder fehlende ID.')
+function userIdValue(context: Record<string, unknown>): number {
+  const value = context.userId
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_USER_ID) {
+    throw new CryptoFormatError('Der Kontext enthält eine ungültige oder fehlende Benutzer-ID.')
   }
   return value
 }
 
+/** Tresor-/Eintrags-ID: UUIDv4 -> 16 Rohbytes; nicht benötigt -> 16 Nullbytes; unerwartet vorhanden -> Fehler */
+function uuidValue(context: Record<string, unknown>, field: string, required: boolean): Uint8Array {
+  const value = context[field]
+  if (!required) {
+    if (value !== undefined) throw new CryptoFormatError('Der Kontext enthält eine ID, die für diesen Zweck nicht erlaubt ist.')
+    return new Uint8Array(UUID_BYTES)
+  }
+  if (!isUuidV4(value)) throw new CryptoFormatError('Der Kontext enthält eine ungültige oder fehlende ID.')
+  return uuidToBytes(value)
+}
+
 /**
- * Baut das kanonische AAD (18 Byte) aus Formatversion und Kontext. Wirft CryptoFormatError bei
- * unbekanntem Zweck, fehlenden, überzähligen oder ungültigen IDs und bei nicht unterstützter Version.
+ * Baut das kanonische AAD (42 Byte, Layout siehe oben) aus Formatversion und Kontext. Wirft
+ * CryptoFormatError bei unbekanntem Zweck, fehlenden, überzähligen oder ungültigen IDs und bei nicht
+ * unterstützter Version.
  */
 export function buildAad(version: number, context: EncryptionContext): Uint8Array {
   assertSupportedVersion(version)
@@ -144,17 +164,17 @@ export function buildAad(version: number, context: EncryptionContext): Uint8Arra
   const spec = typeof fields.purpose === 'string' ? PURPOSES.get(fields.purpose) : undefined
   if (!spec) throw new CryptoFormatError('Unbekannter Verschlüsselungszweck.')
 
-  const userId = idValue(fields, 'userId', true)
-  const vaultId = idValue(fields, 'vaultId', spec.vaultId)
-  const entryId = idValue(fields, 'entryId', spec.entryId)
+  const userId = userIdValue(fields)
+  const vaultId = uuidValue(fields, 'vaultId', spec.vaultId)
+  const entryId = uuidValue(fields, 'entryId', spec.entryId)
 
   const aad = new Uint8Array(AAD_BYTES)
   aad.set(AAD_MAGIC, 0)
   aad[4] = version
   aad[5] = spec.code
   writeUint32(aad, 6, userId)
-  writeUint32(aad, 10, vaultId)
-  writeUint32(aad, 14, entryId)
+  aad.set(vaultId, 10)
+  aad.set(entryId, 10 + UUID_BYTES)
   return aad
 }
 

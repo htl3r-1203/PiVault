@@ -1,5 +1,7 @@
 // Einfache Linien-Icons (24×24). Jeder Eintrag ist eine Liste von Pfaden.
 export const ICONS = {
+  panelLeft: ['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M9 3v18'],
+  home: ['M3 10.5 12 3l9 7.5', 'M5 9v12h14V9', 'M10 21v-6h4v6'],
   menu: ['M3 12h18', 'M3 6h18', 'M3 18h18'],
   close: ['M18 6 6 18', 'M6 6l12 12'],
   search: ['M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z', 'm20 20-4-4'],

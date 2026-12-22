@@ -15,7 +15,8 @@
 --
 -- Wird beim ersten Start der Datenbank automatisch ausgeführt
 -- (gemountet nach /docker-entrypoint-initdb.d/, siehe compose.yaml).
--- Für bestehende Datenbanken siehe database/migrations/.
+-- Für bestehende Datenbanken siehe database/migrations/ (001: Schlüssel und Sessions, 002: UUID-IDs,
+-- Formatversion und Revision für Tresore und Einträge).
 
 SET NAMES utf8mb4;
 
@@ -75,10 +76,17 @@ CREATE TABLE users (
 
 -- ---------------------------------------------------------------------------
 -- vaults (Name und Beschreibung sind mit dem Tresorschlüssel verschlüsselt)
+--
+-- PK_Vault_ID: UUIDv4 (16 Rohbytes), vom CLIENT erzeugt, damit die ID schon vor der Verschlüsselung
+--   feststeht (sie ist Teil des AAD, siehe DOKUMENTATION.md). Kein AUTO_INCREMENT.
+-- format_version: Formatversion von Name UND Beschreibung (Teil des AAD).
+-- revision: optimistische Sperre; beginnt bei 1, jede Änderung erhöht sie um 1 (UPDATE ... WHERE revision = ?).
 -- ---------------------------------------------------------------------------
 CREATE TABLE vaults (
-    PK_Vault_ID           INT UNSIGNED  NOT NULL AUTO_INCREMENT,
+    PK_Vault_ID           BINARY(16)    NOT NULL,
     FK_user_id            INT UNSIGNED  NOT NULL,
+    format_version        TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    revision              INT UNSIGNED  NOT NULL DEFAULT 1,
     encrypted_name        VARBINARY(1024) NOT NULL,
     name_nonce            VARBINARY(12)   NOT NULL,
     name_tag              VARBINARY(16)   NOT NULL,
@@ -90,6 +98,8 @@ CREATE TABLE vaults (
     CONSTRAINT pk_vaults PRIMARY KEY (PK_Vault_ID),
     CONSTRAINT fk_vaults_FK_user_id_users
         FOREIGN KEY (FK_user_id) REFERENCES users (PK_User_ID) ON DELETE CASCADE,
+    CONSTRAINT ck_vaults_format_version CHECK (format_version >= 1),
+    CONSTRAINT ck_vaults_revision       CHECK (revision >= 1),
     CONSTRAINT ck_vaults_name_nonce_len CHECK (LENGTH(name_nonce) = 12),
     CONSTRAINT ck_vaults_name_tag_len   CHECK (LENGTH(name_tag) = 16),
     CONSTRAINT ck_vaults_desc_nonce_len CHECK (description_nonce IS NULL OR LENGTH(description_nonce) = 12),
@@ -107,10 +117,18 @@ CREATE INDEX ix_vaults_FK_user_id ON vaults (FK_user_id);
 
 -- ---------------------------------------------------------------------------
 -- vault_entries (gesamter Eintrag als verschlüsselter Block)
+--
+-- PK_VaultEntry_ID und FK_vault_id: UUIDv4 (16 Rohbytes), die Eintrags-ID vom CLIENT erzeugt (siehe vaults).
+-- format_version / revision: wie bei vaults.
+-- Der Favoriten-Status steht im VERSCHLÜSSELTEN Block, nicht im Klartext: is_favorite muss NULL bleiben
+-- (per CHECK erzwungen). sort_order, last_accessed_at und deleted_at sind reserviert und werden nicht
+-- verwendet; Löschen ist hartes Löschen (kein Papierkorb).
 -- ---------------------------------------------------------------------------
 CREATE TABLE vault_entries (
-    PK_VaultEntry_ID INT UNSIGNED NOT NULL AUTO_INCREMENT,
-    FK_vault_id      INT UNSIGNED NOT NULL,
+    PK_VaultEntry_ID BINARY(16)   NOT NULL,
+    FK_vault_id      BINARY(16)   NOT NULL,
+    format_version   TINYINT UNSIGNED NOT NULL DEFAULT 1,
+    revision         INT UNSIGNED NOT NULL DEFAULT 1,
     encrypted_data   MEDIUMBLOB   NOT NULL,
     nonce            VARBINARY(12) NOT NULL,
     auth_tag         VARBINARY(16) NOT NULL,
@@ -119,13 +137,16 @@ CREATE TABLE vault_entries (
     last_accessed_at DATETIME     NULL,
     created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    deleted_at       DATETIME     NULL,                   -- Soft Delete
+    deleted_at       DATETIME     NULL,
     CONSTRAINT pk_vault_entries PRIMARY KEY (PK_VaultEntry_ID),
     CONSTRAINT fk_vault_entries_FK_vault_id_vaults
         FOREIGN KEY (FK_vault_id) REFERENCES vaults (PK_Vault_ID) ON DELETE CASCADE,
+    CONSTRAINT ck_vault_entries_format_version CHECK (format_version >= 1),
+    CONSTRAINT ck_vault_entries_revision       CHECK (revision >= 1),
     CONSTRAINT ck_vault_entries_nonce_len    CHECK (LENGTH(nonce) = 12),
     CONSTRAINT ck_vault_entries_auth_tag_len CHECK (LENGTH(auth_tag) = 16),
-    CONSTRAINT ck_vault_entries_data_not_empty CHECK (LENGTH(encrypted_data) > 0)
+    CONSTRAINT ck_vault_entries_data_not_empty CHECK (LENGTH(encrypted_data) > 0),
+    CONSTRAINT ck_vault_entries_favorite_unused CHECK (is_favorite IS NULL)
 ) ENGINE=InnoDB;
 
 CREATE INDEX ix_vault_entries_FK_vault_id ON vault_entries (FK_vault_id);

@@ -15,7 +15,7 @@ import {
   type EncryptedBlob,
   type EncryptionContext,
 } from '../format'
-import { sequence, toHex } from './helpers'
+import { ENTRY_A, ENTRY_B, VAULT_A, VAULT_B, sequence, toHex } from './helpers'
 
 const blob = (overrides: Partial<EncryptedBlob> = {}): EncryptedBlob => ({
   version: 1,
@@ -31,43 +31,65 @@ describe('Formatkonstanten', () => {
     expect(TAG_BYTES).toBe(16)
     expect(CURRENT_FORMAT_VERSION).toBe(1)
     expect(SUPPORTED_FORMAT_VERSIONS).toEqual([1])
-    expect(AAD_BYTES).toBe(18)
+    expect(AAD_BYTES).toBe(42)
   })
 })
 
-describe('buildAad (kanonisches AAD v1)', () => {
-  it('Eintrag: Magic, Version, Zweck und IDs als feste Big-Endian-Felder', () => {
-    const aad = buildAad(1, { purpose: 'entry', userId: 1, vaultId: 2, entryId: 3 })
-    expect(toHex(aad)).toBe('50564c540104000000010000000200000003')
-  })
+describe('buildAad (kanonisches AAD v1, 42 Byte)', () => {
+  // Referenzwerte stammen aus einer unabhängigen Python-Berechnung (struct/uuid), nicht aus diesem Code
+  const V2 = '01234567-89ab-4cde-8f01-23456789abcd'
+  const E2 = 'fedcba98-7654-4321-a0b1-c2d3e4f5a6b7'
+  const ZERO16 = '00'.repeat(16)
 
-  it('Tresorschlüssel: Tresor- und Eintrags-ID sind 0', () => {
-    expect(toHex(buildAad(1, { purpose: 'vault-key', userId: 7 }))).toBe('50564c540101000000070000000000000000')
-  })
-
-  it('Tresorname und -beschreibung haben eigene Zweck-Codes', () => {
-    expect(toHex(buildAad(1, { purpose: 'vault-name', userId: 1, vaultId: 2 }))).toBe('50564c540102000000010000000200000000')
-    expect(toHex(buildAad(1, { purpose: 'vault-description', userId: 1, vaultId: 2 }))).toBe(
-      '50564c540103000000010000000200000000',
+  it('Eintrag: Magic, Version, Zweck, Benutzer-ID (u32 BE) und zwei UUIDs als Rohbytes', () => {
+    const aad = buildAad(1, { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: ENTRY_A })
+    expect(aad).toHaveLength(42)
+    expect(toHex(aad)).toBe(
+      '50564c54' + '01' + '04' + '00000001' + '11111111111141118111111111111111' + '22222222222242228222222222222222',
     )
   })
 
-  it('kodiert große IDs bis 2^32-1 vorzeichenlos', () => {
-    const aad = buildAad(1, { purpose: 'entry', userId: 0xffffffff, vaultId: 0x80000000, entryId: 0x01020304 })
-    expect(toHex(aad.slice(6))).toBe('ffffffff8000000001020304')
+  it('UUID-Rohbytes stehen in Textreihenfolge (links nach rechts), Benutzer-ID vorzeichenlos', () => {
+    const aad = buildAad(1, { purpose: 'entry', userId: 0xdeadbeef, vaultId: V2, entryId: E2 })
+    expect(toHex(aad)).toBe(
+      '50564c540104deadbeef0123456789ab4cde8f0123456789abcdfedcba9876544321a0b1c2d3e4f5a6b7',
+    )
+    expect(toHex(aad.slice(10, 26))).toBe('0123456789ab4cde8f0123456789abcd')
+    expect(toHex(aad.slice(26, 42))).toBe('fedcba9876544321a0b1c2d3e4f5a6b7')
+  })
+
+  it('Tresorschlüssel: Tresor- und Eintrags-ID sind 16 Nullbytes', () => {
+    expect(toHex(buildAad(1, { purpose: 'vault-key', userId: 7 }))).toBe(
+      '50564c54' + '01' + '01' + '00000007' + ZERO16 + ZERO16,
+    )
+  })
+
+  it('Tresorname und -beschreibung haben eigene Zweck-Codes, die Eintrags-ID ist 16 Nullbytes', () => {
+    expect(toHex(buildAad(1, { purpose: 'vault-name', userId: 1, vaultId: VAULT_A }))).toBe(
+      '50564c54' + '01' + '02' + '00000001' + '11111111111141118111111111111111' + ZERO16,
+    )
+    expect(toHex(buildAad(1, { purpose: 'vault-description', userId: 1, vaultId: VAULT_A }))).toBe(
+      '50564c54' + '01' + '03' + '00000001' + '11111111111141118111111111111111' + ZERO16,
+    )
   })
 
   it('ist deterministisch und unterscheidet jede Komponente', () => {
-    const base: EncryptionContext = { purpose: 'entry', userId: 1, vaultId: 2, entryId: 3 }
+    const base: EncryptionContext = { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: ENTRY_A }
     const variants: EncryptionContext[] = [
       { ...base, userId: 9 },
-      { ...base, vaultId: 9 },
-      { ...base, entryId: 9 },
-      { purpose: 'vault-name', userId: 1, vaultId: 2 },
+      { ...base, vaultId: VAULT_B },
+      { ...base, entryId: ENTRY_B },
+      { purpose: 'vault-name', userId: 1, vaultId: VAULT_A },
     ]
     const reference = toHex(buildAad(1, base))
     expect(toHex(buildAad(1, { ...base }))).toBe(reference)
     for (const variant of variants) expect(toHex(buildAad(1, variant))).not.toBe(reference)
+  })
+
+  it('Tresor- und Eintrags-ID sind nicht vertauschbar', () => {
+    const a = buildAad(1, { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: ENTRY_A })
+    const b = buildAad(1, { purpose: 'entry', userId: 1, vaultId: ENTRY_A, entryId: VAULT_A })
+    expect(toHex(a)).not.toBe(toHex(b))
   })
 
   it.each([
@@ -82,9 +104,19 @@ describe('buildAad (kanonisches AAD v1)', () => {
     ['userId als Text', { purpose: 'vault-key', userId: '1' }],
     ['userId NaN', { purpose: 'vault-key', userId: NaN }],
     ['vaultId fehlt bei vault-name', { purpose: 'vault-name', userId: 1 }],
-    ['entryId fehlt bei entry', { purpose: 'entry', userId: 1, vaultId: 1 }],
-    ['überzählige vaultId bei vault-key', { purpose: 'vault-key', userId: 1, vaultId: 1 }],
-    ['überzählige entryId bei vault-name', { purpose: 'vault-name', userId: 1, vaultId: 1, entryId: 1 }],
+    ['entryId fehlt bei entry', { purpose: 'entry', userId: 1, vaultId: VAULT_A }],
+    ['vaultId als Zahl (altes Format)', { purpose: 'vault-name', userId: 1, vaultId: 2 }],
+    ['vaultId in Großbuchstaben', { purpose: 'vault-name', userId: 1, vaultId: V2.toUpperCase() }],
+    ['vaultId ohne Bindestriche', { purpose: 'vault-name', userId: 1, vaultId: VAULT_A.replaceAll('-', '') }],
+    ['vaultId mit Leerzeichen', { purpose: 'vault-name', userId: 1, vaultId: ` ${VAULT_A}` }],
+    ['vaultId UUID-Version 1', { purpose: 'vault-name', userId: 1, vaultId: '11111111-1111-1111-8111-111111111111' }],
+    ['vaultId falsche Variante', { purpose: 'vault-name', userId: 1, vaultId: '11111111-1111-4111-c111-111111111111' }],
+    ['vaultId Nil-UUID', { purpose: 'vault-name', userId: 1, vaultId: '00000000-0000-0000-0000-000000000000' }],
+    ['vaultId zu kurz', { purpose: 'vault-name', userId: 1, vaultId: VAULT_A.slice(0, 35) }],
+    ['vaultId null', { purpose: 'vault-name', userId: 1, vaultId: null }],
+    ['entryId als Objekt', { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: {} }],
+    ['überzählige vaultId bei vault-key', { purpose: 'vault-key', userId: 1, vaultId: VAULT_A }],
+    ['überzählige entryId bei vault-name', { purpose: 'vault-name', userId: 1, vaultId: VAULT_A, entryId: ENTRY_A }],
   ])('lehnt ungültigen Kontext ab: %s', (_name, context) => {
     expect(() => buildAad(1, context as unknown as EncryptionContext)).toThrow(CryptoFormatError)
   })

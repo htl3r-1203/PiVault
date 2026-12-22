@@ -1,4 +1,6 @@
-# PiVault – Testbericht (Backend-Unittests)
+# PiVault – Testbericht
+
+Abschnitte 1–6: Backend-Unittests vom 24.11.2026 (historisch). Abschnitt 7: KAN-39 (15.12.2026). Abschnitt 8: Passwortverwaltung und Integration (22.12.2026).
 
 | | |
 |---|---|
@@ -13,6 +15,10 @@
 > **Quelle der Angaben:** Das Gesamtergebnis (`149 passed, 1 warning in 30.37s`) stammt aus der tatsächlichen Ausführung
 > auf dem Pi. Die Beschreibung der einzelnen Tests stammt aus dem Quelltext in `backend/tests/`. Weil `pytest -q` keine
 > Einzelergebnisse ausgibt, gilt „bestanden“ für jeden einzelnen Test, weil kein Test als fehlgeschlagen gemeldet wurde.
+
+> **Hinweis (Ergänzung KAN-39):** Die Abschnitte 1–6 dokumentieren unverändert den historischen Lauf vom 24.11.2026 mit
+> 149 Testfällen. Die Ergebnisse nach der Tresor-API (KAN-39, 15.12.2026) stehen getrennt in **Abschnitt 7** und ersetzen
+> diesen Bericht nicht.
 
 ## 1. Zusammenfassung
 
@@ -267,3 +273,278 @@ docker rm -f pivault-test-db
 
 Die Tests brechen absichtlich ab, wenn die Datenbank nicht `pivault_test` heißt: Sie löschen Benutzer und dürfen nie gegen die
 Entwicklungsdatenbank laufen. Ausführliche Ausgabe mit allen Testnamen: `pytest -v`.
+
+---
+
+## 7. Ergänzung KAN-39 – Tresor-API, Migration 002, Integrationsprüfung (15.12.2026)
+
+Ausgeführt auf dem **Fedora-Entwicklungsrechner** (nicht auf dem Raspberry Pi), Branch `feature/KAN-39-rest-api`. Alle automatisierten Tests liefen gegen
+Wegwerf-Datenbanken (MariaDB 11.4.13, Datenbank `pivault_test`, keine Mocks), nie gegen die Entwicklungsdatenbank.
+Die Abschnitte 1–6 oben (149 Testfälle, Lauf vom 24.11.2026) bleiben unverändert; diese 149 Tests laufen im neuen Gesamtlauf unverändert mit.
+
+### 7.1 Gesamtergebnis
+
+| Prüfung | Ergebnis |
+|---|---|
+| Backend `pytest` (gesamt) | **453 bestanden**, 0 fehlgeschlagen (108,7 s; 149 bestehende + 304 neue) |
+| Migrationstest `database/tests/test_migration_002.sh` | **48 bestanden**, 0 fehlgeschlagen |
+| Frontend `npm test` (Vitest) | **306 bestanden**, 1 übersprungen (vorher 267) |
+| Frontend `npm run type-check`, `npm run build`, `npm audit` | fehlerfrei, 0 Schwachstellen |
+| Integrationsszenario über Apache → Backend → Datenbank (separater Teststack) | **34 von 34** Prüfungen bestanden |
+
+### 7.2 Neue Backend-Testdateien (Tresor-API)
+
+| Datei | Testfälle | Schwerpunkt |
+|---|---:|---|
+| `test_key_bundle.py` | 62 | Anlegen/Lesen, nie überschreiben (409), byte-genaue Speicherung, Längen und Kanonizität von base64url, strenge KDF-Parameter (kein `true`/`"1"`/`1.0`), unbekannte/fehlende Felder |
+| `test_vaults_api.py` | 79 | CRUD, Revision (409 bei veraltet), Limit, ungültige IDs/Felder/Revisionen, Beschreibung nur vollständig, ID-Kollision ohne Besitzerhinweis, Kaskadenlöschen mit Benutzertrennung |
+| `test_entries_api.py` | 83 | CRUD, Verschieben zwischen Tresoren, Limit über alle Tresore, Größenlimits (256 KiB, 413), kein Klartext-Favorit, Paginierung (Reihenfolge, Cursor, Byte-Budget, ungültige Parameter) |
+| `test_vault_security.py` | 42 | 401 ohne Anmeldung für alle Routen, CSRF/Origin, Zugriff fremder Benutzer auf jedem Endpunkt (immer 404, Daten unverändert), `no-store` bei jedem Statuscode, keine Werte in Fehlern und Logs, Wächtertest für neue Routen |
+| `test_vault_concurrency.py` | 38 | Threads mit Barriere: Bundle-Anlegen (genau ein Gewinner), gleiche ID, Anlegen am Limit, gleiche Revision, Löschen gegen Ändern, Tresor-Löschen gegen Anlegen, Verschieben gegen Zieltresor-Löschen, Benutzer unabhängig |
+
+Gegenprobe: Ohne die Benutzersperre (`SELECT … FOR UPDATE`) scheitern 13 der Nebenläufigkeitstests, sie sind also wirksam.
+Frontend: `uuid.test.ts` sowie erweiterte AAD-/Referenzvektor-Tests (alle vier Zwecke, manipulierte und ungültige UUIDs, Bytereihenfolge).
+
+### 7.3 Migration 002 auf der lokalen Entwicklungsdatenbank
+
+| Schritt | Ergebnis |
+|---|---|
+| Vorabprüfung | Tresore 0, Einträge 0, Schlüsselbundles 0 (Benutzer 2, Sessions 1) |
+| Backup | `scripts/backup.sh` nach `~/pivault-backups/…` (außerhalb des Repositorys), Rechte `700`/`600`, 2 448 Byte, SHA-256 geprüft (OK) |
+| Wiederherstellungstest | Einspielen in eine temporäre Datenbank im Wegwerf-Container: gleiche Zeilenzahlen, gleicher Hash über alle Benutzerdaten inkl. Passwort-Hashes; Datenbank danach gelöscht |
+| Migration | „Migration 002 erfolgreich abgeschlossen.“, Exit-Code 0 |
+| Schema-Vergleich | `information_schema` (Spalten inkl. Reihenfolge, Indizes, Constraints, Fremdschlüssel, CHECKs, Engine): **identisch** mit einem frisch aus `schema.sql` gebauten Schema |
+| Benutzerdaten danach | Hash über alle Benutzerdaten **identisch** zu vorher (2 Benutzer, 1 Session) |
+
+Wiederanlauf: Der Migrationstest bricht die Migration nach **jeder** der 8 DDL-Anweisungen ab und führt sie erneut aus; jedes Mal entsteht das frische Schema. Außerdem getestet: Abbruch ohne Änderung bei vorhandenem Tresor, Eintrag oder Schlüsselbundle (auch mit `--force`), Wiederholung bei bereits migrierter Datenbank (auch mit Daten).
+
+### 7.4 Integrationsprüfung des Docker-Stacks
+
+- Images neu gebaut, Stack gestartet (`docker compose up --build -d`, keine Volumes gelöscht): `frontend`, `backend`, `database` alle **healthy**; `/api/health` liefert `{"status":"ok","database":"ok"}` mit `Cache-Control: no-store`.
+- Registrierung, Anmeldung, `/api/auth/me` und Abmeldung gegen das migrierte Schema: erfolgreich (nach Abmeldung 401).
+- Separater Teststack (eigener Compose-Projektname, andere Ports, Datenbank im RAM, frische Installation aus `schema.sql` mit den eingeschränkten Rechten aus `privileges.sh`): Szenario mit synthetischen Daten über Apache (`PUT`/`DELETE`, 256-KiB-Eintrag, 413, Paginierung, Verschieben, Mandantentrennung, Fehlerheader) **34/34**. Stack danach abgebaut.
+- Browser (Anmeldung, Dashboard, Eintragsformular mit **Passwortgenerator**): Generator liefert ein 20-stelliges Passwort („Sehr stark“), das Dashboard zeigt weiterhin den Demo-Modus. Alle Netzwerkanfragen des Browsers waren erfolgreich (einzige 401: die erwartete Sitzungsabfrage vor der Anmeldung).
+- Container-Logs (Backend, Frontend, Datenbank): keine Fehler; die Datenbank meldet nur bekannte Umgebungswarnungen (`io_uring`, `memory.pressure`).
+- Zeitzone: Backend- und Datenbank-Container laufen in UTC; `compose.yaml` legt dies jetzt mit `TZ: UTC` ausdrücklich fest.
+
+### 7.5 Grenzen dieser Ergänzung
+
+- ~~Die REST-API ist nicht mit einer produktiven clientseitigen Passwortverwaltung verbunden.~~ **Erledigt durch Abschnitt 8** (verschlüsselte Passwortverwaltung, Ende-zu-Ende-Prüfungen).
+- Eine Browser-**Konsole** wurde nicht separat aufgezeichnet; geprüft wurden Netzwerkanfragen, Oberfläche und Container-Logs.
+- Migration 002 und die Tresor-API wurden **nicht auf dem Raspberry Pi** ausgeführt oder getestet.
+- Lasttests mit vielen gleichzeitigen Benutzern und Messungen auf dem Pi stehen aus. Ein einzelner Benutzer kann mit sehr vielen gleichzeitigen schreibenden Anfragen den Verbindungspool (15 Verbindungen) kurzzeitig auslasten.
+
+---
+
+## 8. Ergänzung Passwortverwaltung und Integration (22.12.2026)
+
+Geprüfter Stand: Branch `integration/abschluss` = `feature/vault-integration` (1a315a2) + `feature/infrastructure`
+(88ab828) + `mark` (a630e5c), dazu die noch nicht committete Sicherheitskorrektur aus Abschnitt 8.3. Ausgeführt auf dem
+Fedora-Entwicklungsrechner (x86_64, Docker). Ausschließlich synthetische Testdaten.
+
+**Nachweisstufen:** *umgesetzt* (Code vorhanden) · *automatisiert getestet* (Vitest/pytest) · *im Labor nachgewiesen*
+(Laborprüfung: isolierter Docker-Stack bzw. Pi-Labor) · *produktiv abgenommen* (Endabnahme mit KAN-47 im kontrollierten
+Abnahme-Deployment auf dem Pi; Voraussetzung für die allgemeine Benutzerfreigabe). Die Stufe „produktiv abgenommen“
+erreicht **kein** Punkt dieses Abschnitts; KAN-47 und die produktive Sicherheitsabnahme stehen aus (Testplan
+`docs/KAN-47-Testplan.md`).
+
+### 8.1 Gesamtergebnis
+
+| Prüfung | Ergebnis |
+|---|---|
+| Frontend `npm test` (Vitest, 15 Dateien) | **384 bestanden, 1 übersprungen** (KDF-Benchmark, nur mit `KDF_BENCH=1`) |
+| Frontend `npm run type-check`, `npm run build` | fehlerfrei |
+| `npm audit` | 0 Schwachstellen |
+| Backend `pytest -q -p no:cacheprovider` (Wegwerf-MariaDB 11.4) | **453 bestanden**, 3 Warnungen (doppelte OpenAPI-ID der Testroute) |
+| `bash database/tests/test_migration_002.sh` gegen `pivault-test-db` | **48 bestanden, 0 fehlgeschlagen** |
+| derselbe Test gegen die verschlüsselte Integrations-DB (Abschnitt 8.4) | **48 bestanden, 0 fehlgeschlagen** |
+| `docker compose config -q`: Basis, +Tailnet, +Verschlüsselung, beide Overlays, `infra/compose.lab.yaml` | alle gültig |
+| `git diff --check` (Arbeitsbaum und Integrationsdiff) | keine Fehler |
+
+Frontend-Tests je Datei: `aesGcm` 57, `argon2` 34 (+1 übersprungen), `encoding` 25, `format` 48, `kdfFailure` 2,
+`kdfParams` 54, `keyWrap` 23, `random` 10, `uuid` 24, `vectors` 11, `passwordGenerator` 18,
+`encryptedVaultRepository` 20, `keyManager` 25, `vaultLock` 26, `pageRestore` 7. Backend je Datei: `test_auth` 118, `test_entries_api`
+83, `test_health` 2, `test_key_bundle` 62, `test_lockout_dos` 15, `test_security_hardening` 14,
+`test_vault_concurrency` 38, `test_vault_security` 42, `test_vaults_api` 79.
+
+### 8.2 Ende-zu-Ende-Prüfungen der Passwortverwaltung (Stand 1a315a2, Entwicklungsstack)
+
+Vor der Integration auf dem Docker-Stack des Entwicklungsrechners mit Chromium durchgeführt (*im Labor nachgewiesen*):
+
+| Prüfung | Ergebnis |
+|---|---|
+| Keine Klartexte in API-Requests (Request-Bodies) | 26 synthetische Geheimnisse, 0 Treffer |
+| Keine Klartexte in Datenbank (Dump roh und hexadezimal) und Container-Logs | 0 Treffer, Positivkontrolle bestanden |
+| Persistenter Browser-Speicher (localStorage, sessionStorage, IndexedDB, für JS lesbare Cookies, Cache Storage) | keine sensiblen Daten |
+| Manipulationserkennung (Nonce bzw. Tag in der DB um ein Byte geändert) | Eintrag bzw. Tresor als nicht lesbar markiert |
+| Benutzertrennung (fremde IDs 404, Schreiben ohne passendes CSRF-Token 403, Benutzerwechsel in anderem Tab) | Schlüssel und Daten verworfen |
+| Automatische Sperre (simulierte Uhr) und Sperre bei Rückkehr in den Vordergrund | gesperrt nach ca. 9 s bzw. 14 ms |
+| Parallele Einrichtung (201/409) und Revisionskonflikte | nichts überschrieben |
+
+### 8.3 Fehlermeldung „Masterpasswort-Sperre bei interner Navigation“ und Back/Forward-Cache
+
+**Meldung:** Nach Login → Dashboard ohne Masterpasswort sei über die Seitenleiste „Tresore“ die Tresoroberfläche nutzbar
+gewesen; nach Neuladen sei die Abfrage wieder erschienen (localhost:8020, Chrome).
+
+Es sind zwei Befunde zu unterscheiden.
+
+**Befund A – gemeldeter Navigationsfehler innerhalb einer geladenen Seite: nicht reproduzierbar.** Geprüft wurden
+Seitenleiste, direkte URLs, Zurück/Vor innerhalb desselben Dokuments, schnelle Routenwechsel, Neuladen, Einstellungen →
+Tresorrouten, manuelle und automatische Sperre, Abmelden/Anmelden und Benutzerwechsel, in Tests und im Browser; in keinem
+Fall erschien eine Tresoransicht oder ein Tresorinhalt. Auf localhost:8020 lief zum Zeitpunkt der Meldung der Stand
+1a315a2 mit Masterpasswort-Dialog und Ansichtssperre. Die Zugriffslogs des gemeldeten Kontos zeigen zwischen Anmeldung
+und Einrichtung des Masterpassworts keine einzige Anfrage an `/api/vaults` (die nachgeladenen Ansichtsmodule lädt der
+Router, auch wenn die Ansicht gesperrt bleibt). Sie zeigen aber einzelne `/api/auth/me`-Aufrufe ohne Seitenabruf, also
+Dokumente, die aus dem Browser-Cache wiederhergestellt wurden.
+
+**Befund B – Back/Forward-Cache: reproduziert und behoben.** Verlässt man eine *entsperrte* Seite in ein neues Dokument
+(Adresszeile, Seitenaufruf, Abmelden mit anschließender Seite) und kehrt mit „Zurück“ oder „Vor“ zurück, stellen Chrome
+und Firefox das alte Dokument samt JavaScript-Zustand wieder her (`pageshow` mit `persisted = true`). Der Key-Manager war
+weiter entsperrt, die entschlüsselten Daten sichtbar, auch nach dem Abmelden, nach Ablauf der Session, nach einem
+Benutzerwechsel und offline. Erst ein Neuladen erzeugte ein frisches, gesperrtes Dokument. Das passt zum Muster „nach
+Reload wieder gesperrt“ und zu den Logs, setzt aber ein zuvor entsperrtes Dokument im Verlauf des Tabs voraus. Ob es die
+alleinige Ursache der Meldung war, lässt sich nachträglich nicht belegen; Befund A bleibt deshalb gesondert geführt
+(manueller Nachtest: Abschnitt 8.5).
+
+**Korrektur B** (`fix(security): Tresor beim Verlassen der Seite sperren (Back/Forward-Cache)`):
+- `keyManager.ts`: `pagehide` sperrt synchron, bevor der Browser die Seite einfriert: Epoche erhöhen (laufende Vorgänge
+  und Sessions ungültig), Schlüssel verwerfen, `onLock` (entschlüsselte Daten), Status `checking`, `restoring = true`.
+  `pageshow` mit `persisted = true` prüft die Server-Session: ungültig → Benutzer verworfen, Weiterleitung zur Anmeldung;
+  gültig → Schlüsselpaket des (ggf. neuen) Benutzers, Status `locked`, Masterpasswort nötig; Fehler → Status `error`
+  „… Der Tresor bleibt gesperrt.“, „Erneut versuchen“ prüft die Session erneut. Normale Navigation über den Vue Router
+  löst kein `pagehide` aus.
+- `auth.ts`: `revalidateUser()` (`GET /api/auth/me`; 401 → abmelden und Anmeldung; Netzwerk- oder Serverfehler werden
+  weitergereicht, nichts wird freigegeben).
+- `AppLayout.vue`, `SidebarNav.vue`: Solange `restoring` gilt, sind auch Einstellungen und Benutzername verborgen.
+- Sensible Formularzustände: Die Eingabefelder des Masterpasswort-Dialogs werden beim Zustandswechsel geleert; Tresor-
+  und Eintragsformulare werden mit der Ansicht entfernt.
+
+**Unit- und Komponententests B:** `keyManager.test.ts` (10 neue Tests: synchrone Sperre, gültige und ungültige Session,
+Benutzerwechsel, Netzwerkfehler mit erneutem Versuch, Entsperren und Paketladen während `pagehide`, laufende
+Tresoroperationen während `pagehide`, `pageshow` ohne `persisted` und andere Ereignisse, abgemeldeter Zustand) und
+`router/__tests__/pageRestore.test.ts` (7 Tests: Layout während der Prüfung, `revalidateUser` bei 200/401/Netzwerk/500).
+Gegenproben: ohne `pagehide`-Listener 7 von 25 Key-Manager-Tests fehlgeschlagen; ohne `restoring` in Layout und Sidebar 3
+von 7; mit „nach gültiger Prüfung entsperrt“ statt gesperrt 4 von 25. Die Änderungen wurden danach zurückgenommen.
+
+**Browsertests B** auf localhost:8020 mit zwei synthetischen Konten (`pv_bfc_a_…`, `pv_bfc_b_…`), Chromium 156 (Playwright,
+neuer Headless-Modus), Google Chrome 158 und Firefox 161 (installiert, WebDriver BiDi). Playwright schaltet den
+Back/Forward-Cache in Chromium per Startparameter und in seinem Firefox-Build per Voreinstellung ab; deshalb lief Chromium
+ohne `--disable-back-forward-cache` und Firefox als installierter Browser. Jede Wiederherstellung ist über
+`pageshow.persisted = true` und eine Dokument-ID belegt, die nur im Back/Forward-Cache erhalten bleibt. Geprüft wurde
+sofort nach `pageshow` und 2,5 s später. Vorher: Stand e2c1ec1 mit Repository-Korrektur, ohne Korrektur B. Nachher: mit
+Korrektur B (Bundle `index-sSOuYedJ.js`).
+
+| Szenario | Chromium 156 vorher → nachher | Chrome 158 vorher → nachher | Firefox 161 vorher → nachher |
+|---|---|---|---|
+| 1 Entsperren, Seite verlassen, Zurück | Daten sichtbar → gesperrt, `/api/auth/me` geprüft | Daten sichtbar → gesperrt | Daten sichtbar → gesperrt |
+| 2 Abmelden, Zurück | Daten und Benutzer sichtbar → Anmeldung | Daten sichtbar → Anmeldung | Daten sichtbar → Anmeldung |
+| 3 Erneut entsperren, Vor, wieder Zurück | Daten sichtbar → gesperrt | Daten sichtbar → gesperrt | Daten sichtbar → gesperrt |
+| 4 Session serverseitig abgelaufen | Daten sichtbar → Anmeldung | Daten sichtbar → Anmeldung | Daten sichtbar → Anmeldung |
+| 5 Abmelden, als B anmelden, Zurück | Daten von A unter A → B gesperrt, keine Daten von A | ebenso | ebenso |
+| 6 Offline wiederhergestellt | Daten sichtbar → gesperrt mit Fehler; nach Verbindung „Erneut versuchen“ → gesperrt → entsperrbar | ebenso | ebenso |
+| 7a Entsperren läuft beim Verlassen | danach entsperrt mit Daten → gesperrt, keine Tresoranfrage | ebenso | nicht prüfbar: Firefox legt die Seite währenddessen nicht in den Cache |
+| 7b Masterpasswort eingetippt, nicht abgeschickt | Feld gefüllt → leer | ebenso | ebenso |
+| 8 Interne Navigation entsperrt (6 Seitenleisten-Wechsel, 3× Zurück, 2× Vor) | entsperrt, kein `pagehide` → unverändert | ebenso | ebenso |
+| 9 Fremde Origin verlassen, Zurück (informativ) | nicht aus dem Cache (`IgnoreEventAndEvict`) → gesperrt | ebenso | Daten sichtbar → gesperrt |
+
+Ergebnis vorher: in jedem Browser 7 bzw. 8 der 9 Sicherheitsszenarien unsicher; nachher alle prüfbaren Szenarien
+bestanden. Ein Messfehler im Firefox-Skript bei Szenario 3 (Zählung der `pageshow`-Ereignisse) wurde korrigiert und das
+Szenario wiederholt.
+
+**HTTP-Header als Ergänzung (geprüft mit einem lokalen Testserver):** `Cache-Control: no-cache` verhindert die
+Wiederherstellung weder in Chrome 158 noch in Firefox 161. Mit `no-store` legt Firefox die Seite nie in den
+Back/Forward-Cache; Chrome tut es weiterhin, außer es hat sich zwischendurch ein Cookie geändert (Abmelden, Anmelden).
+`no-store` für das HTML-Dokument (nicht für die gehashten Assets) ist damit eine sinnvolle Ergänzung, ersetzt die
+Korrektur im Key-Manager aber nicht. Die Apache-Konfiguration gehört zum Infrastruktur-Strang und wurde nicht geändert;
+Vorschlag: in `frontend/apache.conf` und `infra/tailnet.conf` für `index.html` `Cache-Control: no-store` statt bisher
+keinem Header bzw. `no-cache`.
+
+**Zusätzlich gefundene Lücke (Defense in Depth):** Die lesenden Repository-Operationen `load`, `getVault` und `getEntry` sendeten im
+gesperrten Zustand je eine Anfrage an die API, bevor die Sitzung geprüft wurde. Übertragen wurde nur Chiffretext, das
+Ergebnis wurde verworfen; die Sperre hing für diese Operationen aber an der vorgelagerten Prüfung in `useVault`.
+
+**Korrektur der Repository-Lücke:**
+- `encryptedVaultRepository.ts`: `assertCurrent` ist Pflichtparameter; jede Operation prüft die `KeySession` vor der
+  ersten Anfrage und nach jedem asynchronen Schritt.
+- `services/vault/index.ts`: übergibt `vaultApi` und `keyManager.assertCurrent` ausdrücklich.
+- `router/routes.ts` (neu) und `router/index.ts`: Routentabelle und Guard ohne Verhaltensänderung ausgelagert, damit die
+  Regressionstests die echte Routentabelle verwenden.
+
+**Regressionstests der Repository-Lücke:**
+- `encryptedVaultRepository.test.ts`, „gesperrt: keine Operation erreicht die API, auch nicht lesend“: vor der Korrektur
+  **fehlgeschlagen** (5 statt 2 Anfragen), danach bestanden.
+- `router/__tests__/vaultLock.test.ts` (26 Tests, echte Routen, `AppLayout`, `VaultGate`, Views und `useVault`):
+  Login → Dashboard → Tresore, Dashboard → Alle Einträge/Favoriten, direkte Aufrufe, Einstellungen erreichbar,
+  manuelle und automatische Sperre samt Zurück/Vor, schnelle Wechsel, Neuladen, Abmelden/Anmelden, Benutzerwechsel,
+  alle Tresoroperationen in sechs nicht entsperrten Zuständen (kein `fetch`).
+- Gegenprobe: Mit testweise abgeschalteter Ansichtssperre in `AppLayout.vue` schlugen 19 der 26 Tests fehl (erwartet:
+  nur Positivkontrolle und die sechs Repository-Tests bleiben grün). Die Änderung wurde danach zurückgenommen.
+
+### 8.4 Isolierter Integrationsstack mit beiden Overlays
+
+Eigenes Compose-Projekt `pivault-int` mit `compose.yaml`, `infra/compose.encrypted.yaml` und `infra/compose.tailnet.yaml`,
+eigener Env-Datei mit Zufallspasswörtern, eigenem Zufallsschlüssel (privates Verzeichnis 0700, Datei 0444, wie im
+Laborskript) und eigenem externem Volume. Die Root-`.env` und der Entwicklungsstack blieben unberührt. HTTPS über
+Tailscale war nicht Teil dieser Prüfung; der Stack lief auf `127.0.0.1:8080` (Secure Context über `localhost`).
+
+| Prüfung | Ergebnis |
+|---|---|
+| Start mit beiden Overlays | alle drei Container healthy; Apache startet ohne `ssl/`; nur `127.0.0.1:8080` veröffentlicht |
+| Zusammengeführte Konfiguration | Backend `COOKIE_SECURE=true`, `CORS_ORIGINS` nur `https://${TAILNET_FQDN}`; DB mit externem Volume und Schlüssel nur lesend |
+| MariaDB-Verschlüsselung | `users`, `vaults`, `vault_entries`, `sessions` mit `CURRENT_KEY_VERSION=1`; `innodb_encrypt_tables=FORCE`, Redo, temporäre Dateien/Tabellen und Aria aktiv |
+| Header hinter `tailnet.conf` | HSTS, CSP, `no-cache` auf `/`, `no-store` auf `/api`, `immutable` auf dem gehashten JS-Asset |
+| Browser (Chromium): Login → Dashboard → Seitenleiste ohne Masterpasswort | in Einrichtung und gesperrtem Zustand jede Tresorroute gesperrt; Einstellungen erreichbar |
+| Direkte URLs `/vaults`, `/favorites`, `/entries` (vollständiger Seitenaufruf) | gesperrt, kein Tresorinhalt |
+| 20 Navigationsschritte inkl. schneller Wechsel und 5× Zurück/Vor (innerhalb desselben Dokuments) | 0 ungesperrte Tresorrouten, 0 Treffer des synthetischen Tresornamens |
+| Einrichten, Tresor und Eintrag anlegen, Abmelden, erneut anmelden | gesperrt bis zur Eingabe des Masterpassworts, danach Daten entschlüsselt |
+| Manuelle Sperre → alle Tresorrouten, 4× Zurück | gesperrt |
+| Automatische Sperre (Uhr +6 min, `visibilitychange`) | nach ca. 50 ms gesperrt, alle Tresorrouten gesperrt |
+| Benutzerwechsel (zweites synthetisches Konto) | Einrichtungsdialog, keine Daten des ersten Kontos |
+| Browser-Speicher nach Benutzerwechsel | localStorage, sessionStorage, IndexedDB, Cache Storage leer; keine für JS lesbaren Cookies |
+| Datenbank | 1 Tresor, 1 Eintrag, 0 Klartexttreffer; Nonce 12 Byte, Tag 16 Byte |
+| Backend- und Apache-Logs | 0 Treffer für synthetische Klartexte und Masterpasswort |
+| `scripts/backup.sh` mit `COMPOSE_PROJECT_NAME`/`COMPOSE_FILE`/`COMPOSE_ENV_FILES` | Backup erstellt, `sha256sum -c` OK, `gzip -t` OK, Datei 0600, Verzeichnis 0700 |
+| Restore in frische Datenbank `restore_test` | Import fehlerfrei, vollständige Dumps identisch, wiederhergestellte Tabellen ebenfalls verschlüsselt |
+
+### 8.5 Manuelle lokale Sicherheitsabnahme (22.12.2026)
+
+Durchgeführt vom Entwickler im eigenen Browser auf localhost:8020 (Fedora, Entwicklungsstack) mit dem bereitgestellten
+Stand inklusive beider Korrekturen (Bundle `index-sSOuYedJ.js`), nachdem alle PiVault-Tabs geschlossen waren.
+
+| Nr. | Test | Ergebnis |
+|---|---|---|
+| 1 | Anmeldung | bestanden |
+| 2 | Tresore (ohne Masterpasswort über die Seitenleiste) | bestanden: gesperrt |
+| 3 | Alle Einträge | bestanden: gesperrt |
+| 4 | Favoriten | bestanden: gesperrt |
+| 5 | Entsperren | bestanden |
+| 6 | Interne Navigation im entsperrten Zustand | bestanden: keine unnötige Sperre |
+| 7 | Back/Forward-Cache (Seite verlassen bzw. abmelden, „Zurück“) | bestanden |
+| 8 | Neuladen | bestanden: gesperrt |
+| 9 | Manuelle Sperre | bestanden |
+| 10 | Abmelden | bestanden |
+| 11 | Automatische Sperre | bestanden |
+
+**Einordnung:** Damit ist die *lokale* Sicherheitsabnahme auf dem Entwicklungsstack bestanden (Nachweisstufe *im Labor
+nachgewiesen*). Sie ersetzt **nicht** die Endabnahme KAN-47 im kontrollierten Abnahme-Deployment auf dem Raspberry Pi
+(echtes HTTPS über Tailscale, Migration 002, KAN-41, T1–T11 und Checkliste in `docs/KAN-47-Testplan.md`); die allgemeine
+Benutzerfreigabe bleibt bis dahin gesperrt.
+
+**Ursprünglich gemeldeter Navigationsfehler (Abschnitt 8.3, Befund A):** Beim erneuten manuellen Test nicht aufgetreten.
+Seine ursprüngliche Ursache ist nicht eindeutig nachgewiesen; der reproduzierte und behobene Back/Forward-Cache-Befund B
+ist eine plausible, aber nicht belegte Erklärung.
+
+### 8.6 Grenzen dieser Ergänzung
+
+- Der gemeldete Navigationsfehler innerhalb einer geladenen Seite (Abschnitt 8.3, Befund A) ist weder automatisiert
+  noch beim manuellen Test (Abschnitt 8.5) aufgetreten, seine Ursache aber nicht eindeutig nachgewiesen; der
+  reproduzierte Back/Forward-Cache-Befund B ist behoben. `Cache-Control: no-store` für das HTML ist empfohlen,
+  aber mit dem Infrastruktur-Team abzustimmen.
+- Kein Punkt ist *produktiv abgenommen*. Ausstehend auf dem Pi: echtes HTTPS mit Zertifikat, Secure-Cookie im Browser,
+  Migration 002 und KAN-41 auf der produktiven Datenbank, KAN-47 vollständig.
+- Mixed-Content- und Firefox-Zertifikatsnachweis werden bei der integrierten HTTPS-Abnahme nachgeholt
+  (`docs/Infrastruktur-Abnahme.md`).
+- Back/Forward-Cache in Chromium, Chrome und Firefox geprüft; die übrigen Browserprüfungen nur mit Chromium. Safari
+  (Back/Forward-Cache, KDF-Worker unter der CSP) steht aus.
+- Argon2id-Laufzeit auf dem leistungsschwächsten Zielgerät ist noch nicht gemessen.
+- Der Integrationsstack lief auf x86_64; die Pi-Labortests (ARM64) stehen in `docs/Infrastruktur-Abnahme.md`.

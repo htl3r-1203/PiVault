@@ -5,11 +5,11 @@ import { CryptoError, CryptoFormatError, DecryptionError } from '../errors'
 import { DEFAULT_KDF_PARAMS, deriveKek, inlineRunner, type KdfRunner } from '../kdf'
 import { WRAPPED_KEY_BYTES, createVaultKey, unlockVaultKey, validateBundle, type VaultKeyBundle } from '../keyWrap'
 import type { EncryptionContext } from '../format'
-import { MIN_PARAMS, fakeRunner, flipBit, sequence, toHex } from './helpers'
+import { ENTRY_A, MIN_PARAMS, VAULT_A, fakeRunner, flipBit, sequence, toHex } from './helpers'
 
 const USER = 42
 const PASSWORD = 'Mein-Test-Masterpasswort-äöü'
-const ENTRY: EncryptionContext = { purpose: 'entry', userId: USER, vaultId: 1, entryId: 1 }
+const ENTRY: EncryptionContext = { purpose: 'entry', userId: USER, vaultId: VAULT_A, entryId: ENTRY_A }
 
 // Schnell (Ersatz-KDF), wenn nicht die KDF selbst geprüft wird
 const fast = { runner: fakeRunner, params: MIN_PARAMS }

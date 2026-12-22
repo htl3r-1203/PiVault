@@ -9,9 +9,9 @@ import {
   type EncryptedBlob,
   type EncryptionContext,
 } from '../format'
-import { flipBit, sequence, toHex } from './helpers'
+import { ENTRY_A, ENTRY_B, VAULT_A, VAULT_B, flipBit, sequence, toHex } from './helpers'
 
-const ENTRY: EncryptionContext = { purpose: 'entry', userId: 1, vaultId: 2, entryId: 3 }
+const ENTRY: EncryptionContext = { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: ENTRY_A }
 const PLAINTEXT = utf8Encode('{"name":"Beispiel","password":"DEMO-nicht-echt-äöü-🔐"}')
 
 afterEach(() => {
@@ -59,8 +59,8 @@ describe('Roundtrip', () => {
     const key = await generateAesKey()
     const contexts: EncryptionContext[] = [
       { purpose: 'vault-key', userId: 1 },
-      { purpose: 'vault-name', userId: 1, vaultId: 2 },
-      { purpose: 'vault-description', userId: 1, vaultId: 2 },
+      { purpose: 'vault-name', userId: 1, vaultId: VAULT_A },
+      { purpose: 'vault-description', userId: 1, vaultId: VAULT_A },
       ENTRY,
     ]
     for (const context of contexts) {
@@ -179,10 +179,10 @@ describe('manipulierte Daten', () => {
 
 describe('falsches AAD / falscher Kontext', () => {
   it.each([
-    ['anderer Benutzer', { purpose: 'entry', userId: 99, vaultId: 2, entryId: 3 }],
-    ['anderer Tresor', { purpose: 'entry', userId: 1, vaultId: 99, entryId: 3 }],
-    ['anderer Eintrag', { purpose: 'entry', userId: 1, vaultId: 2, entryId: 99 }],
-    ['anderer Zweck', { purpose: 'vault-name', userId: 1, vaultId: 2 }],
+    ['anderer Benutzer', { purpose: 'entry', userId: 99, vaultId: VAULT_A, entryId: ENTRY_A }],
+    ['anderer Tresor', { purpose: 'entry', userId: 1, vaultId: VAULT_B, entryId: ENTRY_A }],
+    ['anderer Eintrag', { purpose: 'entry', userId: 1, vaultId: VAULT_A, entryId: ENTRY_B }],
+    ['anderer Zweck', { purpose: 'vault-name', userId: 1, vaultId: VAULT_A }],
   ] as [string, EncryptionContext][])('wird abgelehnt: %s', async (_name, other) => {
     const key = await generateAesKey()
     const blob = await encrypt(key, PLAINTEXT, ENTRY)
@@ -200,7 +200,7 @@ describe('falsches AAD / falscher Kontext', () => {
   it('ungültiger Kontext (z. B. fehlende ID) wirft CryptoFormatError, nicht DecryptionError', async () => {
     const key = await generateAesKey()
     const blob = await encrypt(key, PLAINTEXT, ENTRY)
-    const broken = { purpose: 'entry', userId: 1, vaultId: 2 } as unknown as EncryptionContext
+    const broken = { purpose: 'entry', userId: 1, vaultId: VAULT_A } as unknown as EncryptionContext
     await expect(decrypt(key, blob, broken)).rejects.toBeInstanceOf(CryptoFormatError)
     await expect(encrypt(key, PLAINTEXT, broken)).rejects.toBeInstanceOf(CryptoFormatError)
   })

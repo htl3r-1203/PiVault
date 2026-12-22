@@ -85,3 +85,27 @@ def logged_in(client, registered):
     r = client.post("/api/auth/login", json={"identifier": registered["email"], "password": PASSWORD})
     assert r.status_code == 200, r.text
     return client, r.json()["csrf_token"], client.cookies.get("pivault_session")
+
+
+# ---------------------------------------------------------------- Tresor-API (KAN-39)
+@pytest.fixture
+def user_a():
+    """Angemeldeter Benutzer mit eingerichtetem Schlüsselpaket."""
+    from tests.vault_helpers import make_user
+
+    return make_user(1)
+
+
+@pytest.fixture
+def user_b():
+    from tests.vault_helpers import make_user
+
+    return make_user(2)
+
+
+@pytest.fixture
+def user_no_bundle():
+    """Angemeldeter Benutzer OHNE Schlüsselpaket."""
+    from tests.vault_helpers import make_user
+
+    return make_user(3, bundle=False)

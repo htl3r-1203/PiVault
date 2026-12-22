@@ -10,6 +10,7 @@
    - X-Content-Type-Options: nosniff
    - X-Frame-Options: DENY
    - Referrer-Policy: same-origin
+   - Cache-Control: no-store für alle Pfade unter /api/ (auch Fehlerantworten wie 401/403/404/409/422)
 """
 
 import json
@@ -107,6 +108,9 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        # Alle API-Antworten enthalten (verschlüsselte) Nutzerdaten oder Sitzungsdaten: nie zwischenspeichern
+        no_store = str(scope.get("path", "")).startswith("/api/")
+
         async def send_with_security_headers(message: dict) -> None:
             if message["type"] == "http.response.start":
                 raw_headers = list(message.get("headers", []))
@@ -118,6 +122,8 @@ class SecurityHeadersMiddleware:
                     raw_headers.append((b"x-frame-options", b"DENY"))
                 if b"referrer-policy" not in header_keys:
                     raw_headers.append((b"referrer-policy", b"same-origin"))
+                if no_store and b"cache-control" not in header_keys:
+                    raw_headers.append((b"cache-control", b"no-store"))
 
                 message["headers"] = raw_headers
             await send(message)
