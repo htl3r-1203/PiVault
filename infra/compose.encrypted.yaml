@@ -1,0 +1,15 @@
+services:
+  database:
+    volumes:
+      - encrypted_data:/var/lib/mysql
+      - ./infra/encryption.cnf:/etc/mysql/conf.d/pivault.cnf:ro
+      - type: bind
+        source: ${PIVAULT_DB_KEY:?Absoluten Pfad zur entsperrten Schlüsseldatei setzen}
+        target: /run/keys/mariadb.keys
+        read_only: true
+        bind:
+          create_host_path: false
+volumes:
+  encrypted_data:
+    external: true
+    name: ${PIVAULT_ENCRYPTED_VOLUME:?Separates vorbereitetes Zielvolume setzen}

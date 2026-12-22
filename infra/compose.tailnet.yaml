@@ -1,0 +1,13 @@
+services:
+  frontend:
+    ports: !override
+      - "127.0.0.1:8080:80"
+    volumes: !override
+      - ./infra/tailnet.conf:/usr/local/apache2/conf/extra/tailnet.conf:ro
+    command: ["httpd-foreground", "-c", "Include conf/extra/tailnet.conf"]
+    cap_add: !override [NET_BIND_SERVICE, SETUID, SETGID]
+  backend:
+    environment:
+      COOKIE_SECURE: "true"
+      ALLOWED_HOSTS: "localhost,127.0.0.1,backend,frontend,${TAILNET_FQDN:?MagicDNS-Hostname setzen}"
+      CORS_ORIGINS: "https://${TAILNET_FQDN}"

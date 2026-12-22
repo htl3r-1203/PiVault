@@ -1,0 +1,23 @@
+services:
+  database:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: pivault_test
+      MARIADB_USER: pivault_test
+      MARIADB_PASSWORD: ${LAB_PASSWORD:?}
+      MARIADB_ROOT_PASSWORD: ${LAB_PASSWORD:?}
+    volumes:
+      - labdata:/var/lib/mysql
+      - ./encryption.cnf:/etc/mysql/conf.d/pivault.cnf:ro
+      - ${LAB_KEY:?}:/run/keys/mariadb.keys:ro
+      - ../database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 4s
+      retries: 45
+networks:
+  default:
+    internal: true
+volumes:
+  labdata:
