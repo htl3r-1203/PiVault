@@ -61,9 +61,6 @@ function submit() {
 
 <template>
   <form :id="formId" class="form" novalidate @submit.prevent="submit">
-    <AlertBanner variant="warning">
-      Demo: Es wird nichts gespeichert und nichts verschlüsselt. Bitte keine echten Zugangsdaten eingeben.
-    </AlertBanner>
     <AlertBanner v-if="error" variant="error">{{ error }}</AlertBanner>
 
     <div class="field">

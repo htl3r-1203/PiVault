@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import AlertBanner from '@/components/common/AlertBanner.vue'
+import { computed, onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import type { IconName } from '@/components/common/icons'
 import { getHealth } from '@/services/api'
 import { authState } from '@/services/auth'
 import { setTheme, themeState, type ThemePreference } from '@/services/preferences'
+import { keyManager } from '@/services/vault/keyManager'
 
 const themes: { value: ThemePreference; label: string }[] = [
   { value: 'dark', label: 'Dunkel' },
@@ -24,24 +25,41 @@ onMounted(async () => {
   }
 })
 
-// Vorbereitete Bereiche; nichts davon ist aktiv
-const planned: { icon: IconName; title: string; text: string }[] = [
+// Die Einstellungen sind auch bei gesperrtem Tresor erreichbar; sie enthalten keine Tresordaten.
+const keyStatus = computed(() => keyManager.state.status)
+const masterState = computed(() => {
+  if (keyStatus.value === 'setup-required') return 'Nicht eingerichtet'
+  if (['locked', 'unlocking', 'unlocked'].includes(keyStatus.value)) return 'Eingerichtet'
+  return 'Unbekannt'
+})
+
+// Sicherheitsfunktionen: Stand dieser Version
+const security = computed<{ icon: IconName; title: string; text: string; state: string }[]>(() => [
   {
     icon: 'lock',
-    title: 'Master-Passwort einrichten',
-    text: 'Das Master-Passwort schützt später deinen Tresor und verlässt nie deinen Browser.',
+    title: 'Masterpasswort',
+    text: 'Verschlüsselt deinen Tresor im Browser (Argon2id, AES-256-GCM) und wird nie an den Server gesendet.',
+    state: masterState.value,
   },
   {
-    icon: 'shield',
+    icon: 'clock',
     title: 'Automatische Sperre',
-    text: 'Tresor nach einer Zeit der Inaktivität automatisch sperren.',
+    text: 'Der Tresor wird nach 5 Minuten ohne Aktivität, beim Abmelden und beim Neuladen der Seite gesperrt.',
+    state: 'Aktiv',
+  },
+  {
+    icon: 'key',
+    title: 'Masterpasswort ändern',
+    text: 'Den Tresorschlüssel mit einem neuen Masterpasswort neu verpacken.',
+    state: 'Noch nicht verfügbar',
   },
   {
     icon: 'user',
     title: 'Zwei-Faktor-Authentifizierung',
     text: 'Zusätzlicher Schutz bei der Anmeldung am Server.',
+    state: 'Noch nicht verfügbar',
   },
-]
+])
 </script>
 
 <template>
@@ -95,20 +113,29 @@ const planned: { icon: IconName; title: string; text: string }[] = [
 
     <section class="section" aria-labelledby="set-security">
       <h2 id="set-security">Sicherheit</h2>
-      <AlertBanner variant="warning">
-        Die clientseitige Verschlüsselung und das Master-Passwort sind noch nicht umgesetzt. Die Tresordaten dieser
-        Oberfläche sind Demo-Daten und werden nicht geschützt gespeichert.
-      </AlertBanner>
       <ul class="planned">
-        <li v-for="item in planned" :key="item.title" class="planned__item">
+        <li v-for="item in security" :key="item.title" class="planned__item">
           <AppIcon :name="item.icon" :size="18" class="planned__icon" />
           <span class="planned__text">
             <span class="planned__title">{{ item.title }}</span>
             <span class="planned__desc">{{ item.text }}</span>
           </span>
-          <span class="planned__state">Noch nicht verfügbar</span>
+          <span class="planned__state">{{ item.state }}</span>
         </li>
       </ul>
+      <p class="field__hint">
+        Ein vergessenes Masterpasswort kann nicht wiederhergestellt werden; die verschlüsselten Daten sind dann verloren.
+      </p>
+      <div>
+        <button v-if="keyStatus === 'unlocked'" type="button" class="btn btn--sm" @click="keyManager.lock()">
+          <AppIcon name="lock" :size="16" />Tresor jetzt sperren
+        </button>
+        <RouterLink v-else :to="{ name: 'dashboard' }" class="btn btn--sm">
+          <AppIcon name="lock" :size="16" />{{
+            keyStatus === 'setup-required' ? 'Masterpasswort einrichten' : 'Tresor entsperren'
+          }}
+        </RouterLink>
+      </div>
     </section>
   </div>
 </template>
@@ -118,7 +145,6 @@ const planned: { icon: IconName; title: string; text: string }[] = [
   display: flex;
   flex-direction: column;
   gap: var(--space-5);
-  max-width: 48rem;
 }
 
 .section {

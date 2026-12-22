@@ -4,11 +4,15 @@ import { RouterView, useRoute } from 'vue-router'
 import AppIcon from '../common/AppIcon.vue'
 import AppLogo from '../common/AppLogo.vue'
 import SidebarNav from './SidebarNav.vue'
-import { useVault } from '@/composables/useVault'
+import VaultGate from '../vault/VaultGate.vue'
 import { getSidebarCollapsed, setSidebarCollapsed } from '@/services/preferences'
+import { keyManager } from '@/services/vault/keyManager'
 
 const route = useRoute()
-const vault = useVault()
+// Gesperrt: Die Tresor-Ansichten werden gar nicht erst gerendert, auch nicht über direkte Routen.
+// Ausnahme sind Seiten ohne Tresordaten (meta.availableLocked, derzeit nur die Einstellungen).
+const unlocked = computed(() => keyManager.state.status === 'unlocked')
+const showView = computed(() => unlocked.value || route.meta.availableLocked === true)
 
 // Desktop: gemerkter Zustand (nur UI-Präferenz). Mobil: Seitenleiste ist ein Overlay und startet geschlossen.
 const collapsed = ref(getSidebarCollapsed())
@@ -19,7 +23,7 @@ const sidebar = ref<HTMLElement | null>(null)
 const mobileQuery = window.matchMedia('(max-width: 859px)')
 const isMobile = ref(mobileQuery.matches)
 const open = computed(() => (isMobile.value ? mobileOpen.value : !collapsed.value))
-const workspace = computed(() => route.meta.scope !== undefined)
+const workspace = computed(() => unlocked.value && route.meta.scope !== undefined)
 
 function onViewportChange(event: MediaQueryListEvent) {
   isMobile.value = event.matches
@@ -57,7 +61,6 @@ watch(() => route.fullPath, closeMobile)
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   mobileQuery.addEventListener('change', onViewportChange)
-  void vault.ensureLoaded()
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
@@ -89,7 +92,8 @@ onBeforeUnmount(() => {
         <AppLogo v-if="isMobile" :size="24" />
       </div>
       <main id="main" class="shell__main" :class="{ 'shell__main--workspace': workspace }" tabindex="-1">
-        <RouterView />
+        <RouterView v-if="showView" />
+        <VaultGate v-else />
       </main>
     </div>
   </div>

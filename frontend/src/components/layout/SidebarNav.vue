@@ -6,6 +6,7 @@ import AppLogo from '../common/AppLogo.vue'
 import type { IconName } from '../common/icons'
 import { useVault } from '@/composables/useVault'
 import { authState, logout } from '@/services/auth'
+import { keyManager } from '@/services/vault/keyManager'
 
 const emit = defineEmits<{ toggle: []; navigate: [] }>()
 
@@ -42,6 +43,8 @@ const displayName = computed(() => {
 })
 
 async function signOut() {
+  // Schlüssel und entschlüsselte Daten sofort verwerfen, nicht erst nach der Serverantwort
+  keyManager.reset()
   signingOut.value = true
   try {
     await logout()
@@ -92,6 +95,15 @@ async function signOut() {
         <span class="nav__user-name">{{ displayName }}</span>
         <span class="nav__user-sub">@{{ authState.user.username }}</span>
       </p>
+      <button
+        v-if="keyManager.state.status === 'unlocked'"
+        type="button"
+        class="nav__link nav__button"
+        @click="keyManager.lock()"
+      >
+        <AppIcon name="lock" :size="18" />
+        <span class="nav__label">Tresor sperren</span>
+      </button>
       <button type="button" class="nav__link nav__button" :disabled="signingOut" @click="signOut">
         <AppIcon name="logout" :size="18" />
         <span class="nav__label">Abmelden</span>

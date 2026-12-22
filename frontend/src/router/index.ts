@@ -8,6 +8,8 @@ declare module 'vue-router' {
     guestOnly?: boolean
     /** Welche Einträge die Eintragsverwaltung zeigt */
     scope?: 'all' | 'favorites'
+    /** Auch bei gesperrtem Tresor erreichbar (enthält keine Tresordaten) */
+    availableLocked?: boolean
   }
 }
 
@@ -43,7 +45,12 @@ const router = createRouter({
           meta: { scope: 'favorites' },
         },
         { path: '/vaults', name: 'vaults', component: () => import('../views/VaultsView.vue') },
-        { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
+        {
+          path: '/settings',
+          name: 'settings',
+          component: () => import('../views/SettingsView.vue'),
+          meta: { availableLocked: true },
+        },
       ],
     },
     // Der Passwortgenerator ist Teil des Eintragsformulars; alte Lesezeichen auf /generator führen zu den Einträgen

@@ -1,12 +1,11 @@
 <script setup lang="ts">
 // Passwortverwaltung (/entries, /favorites): Liste mit Suche und Filtern, Detail, Formular und Löschdialog.
 import { computed, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import AlertBanner from '@/components/common/AlertBanner.vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import DemoBanner from '@/components/vault/DemoBanner.vue'
 import EntryDetail from '@/components/vault/EntryDetail.vue'
 import EntryFormDialog from '@/components/vault/EntryFormDialog.vue'
 import EntryList from '@/components/vault/EntryList.vue'
@@ -83,8 +82,11 @@ async function saveEntry(draft: EntryDraft) {
   saving.value = true
   formError.value = ''
   try {
-    if (formEntryId.value) {
-      await vault.updateEntry(formEntryId.value, draft)
+    if (formEntry.value) {
+      await vault.updateEntry(formEntry.value, draft)
+    } else if (formEntryId.value) {
+      // Der Eintrag wurde inzwischen gelöscht (z. B. in einem anderen Tab): nicht still neu anlegen
+      throw new Error('Der Eintrag existiert nicht mehr. Deine Eingaben wurden nicht gespeichert.')
     } else {
       const created = await vault.createEntry(draft)
       selectedId.value = created.id
@@ -102,7 +104,7 @@ async function toggleFavorite(id: string) {
   if (!entry) return
   actionError.value = ''
   try {
-    await vault.setFavorite(id, !entry.favorite)
+    await vault.setFavorite(entry, !entry.favorite)
   } catch (e) {
     actionError.value = message(e, 'Der Favoritenstatus konnte nicht geändert werden.')
   }
@@ -114,11 +116,11 @@ function askDelete() {
 }
 
 async function confirmDelete() {
-  if (!selectedId.value) return
+  if (!selected.value) return
   deleting.value = true
   deleteError.value = ''
   try {
-    await vault.deleteEntry(selectedId.value)
+    await vault.deleteEntry(selected.value)
     deleteOpen.value = false
     selectedId.value = null
   } catch (e) {
@@ -135,7 +137,7 @@ watch(
   ([entry, isNew, status]) => {
     if (status !== 'ready' || (entry === undefined && isNew === undefined)) return
     if (typeof entry === 'string' && state.entries.some((e) => e.id === entry)) selectedId.value = entry
-    if (isNew !== undefined) openNew()
+    if (isNew !== undefined && state.vaults.length) openNew()
     const query = { ...route.query }
     delete query.entry
     delete query.new
@@ -161,7 +163,10 @@ const subtitle = computed(() => {
 
 <template>
   <div class="home">
-    <DemoBanner v-if="vault.isDemo" />
+    <AlertBanner v-if="state.damaged.length" variant="warning" title="Nicht lesbare Einträge">
+      {{ state.damaged.length }} {{ state.damaged.length === 1 ? 'Eintrag konnte' : 'Einträge konnten' }} nicht
+      entschlüsselt werden. Die Daten sind beschädigt oder wurden verändert und werden deshalb nicht angezeigt.
+    </AlertBanner>
     <AlertBanner v-if="actionError" variant="error">{{ actionError }}</AlertBanner>
 
     <div class="home__panes" :class="{ 'home__panes--detail': !!selected }">
@@ -171,7 +176,13 @@ const subtitle = computed(() => {
             <h1 id="home-title">{{ title }}</h1>
             <p class="home__count">{{ subtitle }}</p>
           </div>
-          <button type="button" class="btn btn--primary btn--sm" :disabled="state.status !== 'ready'" @click="openNew">
+          <button
+            type="button"
+            class="btn btn--primary btn--sm"
+            :disabled="state.status !== 'ready' || !state.vaults.length"
+            :title="state.status === 'ready' && !state.vaults.length ? 'Lege zuerst einen Tresor an.' : undefined"
+            @click="openNew"
+          >
             <AppIcon name="plus" :size="16" />Neuer Eintrag
           </button>
         </header>
@@ -223,8 +234,17 @@ const subtitle = computed(() => {
               Markiere Einträge mit dem Stern, damit sie hier erscheinen.
             </EmptyState>
 
+            <EmptyState v-else-if="!state.vaults.length" icon="vault" title="Noch kein Tresor">
+              Einträge liegen immer in einem Tresor. Lege zuerst einen Tresor an.
+              <template #action>
+                <RouterLink :to="{ name: 'vaults', query: { new: '1' } }" class="btn btn--primary">
+                  <AppIcon name="plus" :size="18" />Tresor anlegen
+                </RouterLink>
+              </template>
+            </EmptyState>
+
             <EmptyState v-else icon="vault" title="Noch keine Einträge">
-              Lege deinen ersten Eintrag an. Im Demo-Modus gehen alle Eingaben beim Neuladen verloren.
+              Lege deinen ersten Eintrag an. Er wird vor dem Speichern in diesem Browser verschlüsselt.
               <template #action>
                 <button type="button" class="btn btn--primary" @click="openNew">
                   <AppIcon name="plus" :size="18" />Eintrag hinzufügen
@@ -277,7 +297,7 @@ const subtitle = computed(() => {
       @confirm="confirmDelete"
       @cancel="deleteOpen = false"
     >
-      „{{ selected?.name }}“ wird aus dem Demo-Tresor entfernt. Das kann nicht rückgängig gemacht werden.
+      „{{ selected?.name }}“ wird endgültig gelöscht. Das kann nicht rückgängig gemacht werden.
     </ConfirmDialog>
   </div>
 </template>

@@ -2,8 +2,8 @@
 // Andere Module importieren nur aus '@/crypto', nicht aus den Einzeldateien.
 //
 // Schritt 2 ergänzt: Argon2id-Schlüsselableitung (Web Worker) und Verpackung des Tresorschlüssels.
-// Bewusst noch NICHT enthalten (spätere Schritte): Schlüsselverwaltung/Sperre, Masterpasswort-UI,
-// Masterpasswort ändern, API-Anbindung.
+// Schlüsselverwaltung/Sperre: services/vault/keyManager.ts; API-Anbindung: services/vault/encryptedVaultRepository.ts.
+// Noch nicht umgesetzt: Masterpasswort ändern.
 
 export { AES_KEY_BYTES, decrypt, encrypt, generateAesKey, importAesKey, isCryptoAvailable } from './aesGcm'
 export { DEFAULT_KDF_PARAMS, KDF_LIMITS, SALT_BYTES, benchmarkKdf, deriveKek, generateSalt, validateKdfParams } from './kdf'

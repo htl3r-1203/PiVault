@@ -30,8 +30,8 @@ const GITHUB_URL = 'https://github.com/htl3r-1203/PiVault'
     <main id="inhalt" class="landing__main" tabindex="-1">
       <h1>Passwörter auf eigener Hardware verwalten</h1>
       <p class="landing__lead">
-        PiVault ist ein selbst gehosteter Passwortmanager für den Raspberry Pi. Der Server soll ausschließlich
-        verschlüsselte Daten speichern; Ver- und Entschlüsselung sind im Browser vorgesehen.
+        PiVault ist ein selbst gehosteter Passwortmanager für den Raspberry Pi. Tresorinhalte speichert der Server
+        nur verschlüsselt; Ver- und Entschlüsselung finden im Browser statt.
       </p>
       <div class="landing__actions">
         <RouterLink v-if="authState.user" :to="{ name: 'dashboard' }" class="btn btn--primary btn--lg">
@@ -46,16 +46,19 @@ const GITHUB_URL = 'https://github.com/htl3r-1203/PiVault'
       <section aria-labelledby="stand">
         <h2 id="stand">Aktueller Stand</h2>
         <ul class="landing__list">
-          <li><strong>Verfügbar:</strong> Registrierung und Anmeldung, Passwortgenerator, heller und dunkler Modus.</li>
           <li>
-            <strong>Demo:</strong> Die Tresor-Oberfläche arbeitet mit Beispieldaten im Arbeitsspeicher. Es wird nichts
-            gespeichert.
+            <strong>Verfügbar:</strong> Registrierung und Anmeldung, Masterpasswort mit automatischer Sperre,
+            clientseitig verschlüsselte Tresore und Einträge, Passwortgenerator, heller und dunkler Modus.
           </li>
           <li>
-            <strong>In Arbeit:</strong> Masterpasswort, clientseitige Verschlüsselung und Anbindung an die Tresor-API.
+            <strong>Noch nicht verfügbar:</strong> Masterpasswort ändern, Wiederherstellung und
+            Zwei-Faktor-Authentifizierung.
           </li>
         </ul>
-        <p class="landing__note">Bitte noch keine echten Zugangsdaten verwenden.</p>
+        <p class="landing__note">
+          PiVault ist ein Schulprojekt ohne externes Sicherheitsaudit. Ein vergessenes Masterpasswort kann nicht
+          wiederhergestellt werden.
+        </p>
       </section>
     </main>
 
