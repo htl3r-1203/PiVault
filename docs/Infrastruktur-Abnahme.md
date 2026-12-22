@@ -86,7 +86,7 @@ Browser muss ohne Warnung laden. In der Konsole müssen window.isSecureContext u
 
 Vor Öffnung für Schreibzugriffe bei einem Fehler die neuen Anwendungscontainer stoppen. Neu angelegte Serve-Route mit tailscale serve --https=443 off entfernen. Vorherigen Compose-/Umgebungsstand und gesicherte Image-Tags verwenden. Bei Schemaänderung Vorab-Dump in ein **neues** Volume importieren, Vergleich prüfen, dann DB-Mount auf das restaurierte Volume richten. Beide Anwendungscontainer erst mit passender alter DB starten. Bei Rückkehr zu HTTP keine echten Anmeldungen zulassen. Nach neuen Benutzerschreibvorgängen zuerst den aktuellen Stand sichern und Datenabgleich abstimmen. Kein automatischer Downgrade und kein Löschen von Volumes.
 
-## Nachweise und Entscheidung
+## Nachweise der ersten Prüfung
 
 | Prüfung auf dem Pi | Ergebnis |
 |---|---|
@@ -102,4 +102,48 @@ Vor Öffnung für Schreibzugriffe bei einem Fehler die neuen Anwendungscontainer
 | Effektive Firewall-/SSH-Regeln | Nicht durchgeführt. sudo verlangt Authentisierung |
 | Produktive Migration, Restore oder Datenverschlüsselung | Nicht durchgeführt. Gemeinsame Freigabe erforderlich |
 
-Neue Dateien sind infra/compose.tailnet.yaml, infra/tailnet.conf, infra/compose.lab.yaml, infra/encryption.cnf, scripts/test-encrypted-restore.sh und dieser Bericht. Bestehende Projektdateien wurden nicht bearbeitet. GO für Review und anschließend separat freizugebenden Infrastruktur-Commit. NO-GO für abschließenden Merge und Deployment bis HTTPS-/Browserabnahme, abgestimmtem Frontend und geprüftem Vorab-Backup. KAN-36 ist vorbereitet, KAN-41 auf ARM64 im Labor nachgewiesen. Beide produktiven Abnahmen bleiben offen.
+## Folgeprüfung auf b536e62 – HTTPS-Labor
+
+Der zuvor gesicherte Infrastrukturstand ist die Basis dieser Prüfung. Tailscale 1.104.5 ist Running, MagicDNS ist aktiv, drei Peers waren online. Bei der Laborvorbereitung meldete der Pi keine CertDomains. Serve und Funnel hatten keine Konfiguration, TCP 443 war frei. Docker Engine 29.9.2 veröffentlicht produktiv weiterhin 8080/8443 auf IPv4 und IPv6. Im produktiven Backend gilt weiterhin COOKIE_SECURE=false.
+
+Eine separate Compose-Instanz mit dem Projektnamen pivault-https-woyvclr3 läuft mit den bereits auf dem Pi gebauten Infrastruktur-Testimages, eigenen Zufallspasswörtern, eigenem DB-Volume, eigenem Frontend- und Backend-Netz. Die einzige veröffentlichte Bindung ist 127.0.0.1:18080. Basis und Tailnet-Overlay wurden mit einer privaten Labor-Env und einem Labor-Override unter /tmp kombiniert. Das Labor startet nach einem Reboot nicht automatisch. Die Env liegt auf tmpfs. Docker speichert Container-Umgebungsvariablen für Docker-Administratoren einsehbar. Das Labor ist ausschließlich für synthetische Daten bestimmt.
+
+### Nachweis am Raspberry Pi, 22.12.2026 um 10:44 UTC
+
+Maxim aktivierte Serve. Der anschließend gelesene Status weist genau eine HTTPS-Route auf TCP 443 mit dem Ziel 127.0.0.1:18080 aus. Der Status meldet „tailnet only“, eine Funnel-Freigabe ist nicht konfiguriert. Alle sechs Container waren healthy. IDs und Startzeiten der drei Produktivcontainer entsprechen dem Stand vor Aktivierung. Die beiden Datenbanken verwenden unterschiedliche Volumes und Netze. Die Labor-DB veröffentlicht keinen Port.
+
+| Prüfung | Ergebnis |
+|---|---|
+| Namensauflösung und TLS | MagicDNS lieferte die Tailnet-IP. OpenSSL meldete TLS 1.3, Verification: OK und den erwarteten Verified peername. Der DNS-SAN stimmt mit dem FQDN überein. Aussteller Let's Encrypt YE2, gültig von 22.12.2026 09:43:02 bis 22.03.2027 09:43:01 UTC. |
+| HTTPS-Aufruf vom Pi | Startseite HTTP 200. /api/health antwortete über HTTP/2 mit 200, status=ok und database=ok. curl verwendete den Systemvertrauensspeicher und eine direkte Verbindung. |
+| Header der HTTPS-API | HSTS max-age=31536000, Cache-Control no-store, CSP mit frame-ancestors 'none', X-Frame-Options DENY, X-Content-Type-Options nosniff, Referrer-Policy same-origin, Permissions-Policy, COOP und CORP vorhanden. |
+| Browser auf zweitem Tailnet-Gerät | Maxim bestätigte mit Firefox unter Fedora die Erreichbarkeit der HTTPS-Seite. window.isSecureContext und Boolean(window.crypto.subtle) lieferten jeweils true. Eine ausdrückliche Bestätigung zum Ausbleiben einer Zertifikatswarnung liegt für Firefox noch aus. |
+| Authentifizierung und Sitzung | Registrierung und Login erfolgreich. F5 erhielt die Sitzung. Das Session-Cookie hatte Secure=true, HttpOnly=true und SameSite=Lax. Angemeldet lieferten /api/auth/me und /api/health HTTP 200. Nach erfolgreichem Logout lieferte /api/auth/me HTTP 401. |
+| Netzwerkanalyse und Mixed Content | Maxim beobachtete 16 Anfragen an die vorgesehene HTTPS-Adresse und keine sichtbaren unverschlüsselten Anfragen. Die Firefox-Webkonsole wurde im Ergebnisbericht nicht ausdrücklich auf Mixed-Content-Warnungen oder blockierte Ressourcen geprüft. Dieser Teilnachweis bleibt offen. |
+| Gegenprobe ohne Tailscale | Nach Deaktivierung von Tailscale meldete Firefox „Server nicht gefunden“. Damit war der Laborname von diesem Gerät aus nicht erreichbar. Die LAN- und Internetfreigaben der produktiven Docker-Ports sind gesondert zu prüfen. |
+
+Die Browserbefunde gelten für das isolierte Infrastruktur-Labor. Für den ausstehenden Nachweis im zweiten Firefox-Gerät die Webkonsole öffnen, Warnungen und Fehler einblenden, das Protokoll über Navigation hinweg erhalten und den Ablauf mit deaktiviertem Cache wiederholen. Zertifikatswarnungen beim Seitenaufruf sowie Meldungen über blockierte oder automatisch auf HTTPS umgestellte Ressourcen ausdrücklich protokollieren. Die integrierte Passwortverwaltung und KAN-47 folgen im gemeinsamen Abnahme-Deployment.
+
+### Durchführung und Wiederholung
+
+1. Tailnet-Administrator öffnet die DNS-Seite der Admin-Konsole, kontrolliert MagicDNS und wählt unter **HTTPS Certificates** die Aktion **Enable HTTPS**. Bei Ausstellung erscheint der vollständige Gerätename im öffentlichen Certificate-Transparency-Log. Unter Access controls die vorhandenen Grants/ACLs für den zugelassenen Testclient zum Pi auf TCP 443 prüfen. [Tailscale HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)
+2. Nach expliziter Freigabe am Pi erneut Port und Serve-Status prüfen. Nur bei freier Route den Laborport zuordnen. Bei fehlender Operatorberechtigung führt ein Administrator den einzelnen Serve-Befehl aus.
+
+```bash
+ss -lnt
+tailscale serve status
+sudo tailscale serve --bg --https=443 http://127.0.0.1:18080
+tailscale serve status
+tailscale funnel status
+```
+
+3. Von einem zweiten zugelassenen Gerät auf dem Tailnet die im Serve-Status angezeigte HTTPS-URL in einem separaten Browserprofil öffnen. Zertifikat, SAN und Gültigkeit ansehen. Zusätzlich die folgenden Tests mit dem tatsächlichen Namen ausführen. Beide Befehle müssen erfolgreich enden.
+
+```bash
+read -r -p 'MagicDNS-FQDN des Pi: ' host
+curl --fail --show-error "https://$host/api/health"
+openssl s_client -connect "$host:443" -servername "$host" -verify_hostname "$host" -verify_return_error </dev/null
+```
+
+4. In DevTools müssen `window.isSecureContext` und `Boolean(window.crypto.subtle)` true liefern. Mit synthetischem Konto registrieren, anmelden, Seite neu laden und abmelden. In Network die API-Statuscodes prüfen, nach Logout muss /api/auth/me 401 liefern. Im Cookie-Inspektor Secure, HttpOnly, SameSite=Lax und Path=/ prüfen. Keine Cookie-Werte, CSRF-Tokens oder HAR-Dateien ablegen. In Console und Network auf Mixed Content, blockierte Assets und HTTP-Anfragen achten. Uhrzeit, Client, Ergebnis und Zertifikatsablauf festhalten. Serve verwaltet die Erneuerung. In Machines → Pi → TLS certificate und regelmäßig von einem zweiten Gerät Ablauf und Vertrauenskette prüfen.
+5. Mit ausgeschaltetem Tailscale von einem unabhängigen Client Zugriff prüfen. Router-Portweiterleitungen und öffentliche IPv6-Freigaben kontrollieren. Allein eine erfolglose DNS-Auflösung beweist keine Sperre der produktiven Docker-Ports. Nach Testfreigabe zur Beendigung nur die eigene Route mit `tailscale serve --https=443 off` entfernen, Laborkomponenten mit `docker compose -p pivault-https-woyvclr3 --env-file /tmp/pivault-https.WOYvClr3/lab.env -f compose.yaml -f infra/compose.tailnet.yaml -f /tmp/pivault-https.WOYvClr3/lab.yaml stop` stoppen. Volume erhalten.
