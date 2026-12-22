@@ -38,6 +38,17 @@ bash scripts/test-encrypted-restore.sh
 
 Der letzte Befehl erzeugt ausschließlich synthetische Daten. Er prüft Tablespaces, Neustart, SHA-256 und vergleicht vollständige Schema-/Datendumps nach dem Import. Ein logischer Restore in eine frisch verschlüsselte DB verwendet deren Schlüssel. Für physische Kopien wird der ursprüngliche Schlüssel benötigt.
 
+## KAN-41 – zusätzlicher Wiederherstellungstest
+
+| Prüfung | Beobachtung |
+|---|---|
+| infra/compose.encrypted.yaml mit separatem externem Volume | MariaDB erfolgreich gestartet. Migration von Fixture 001 auf 002 erfolgreich. users, sessions, vaults und vault_entries jeweils CURRENT_KEY_VERSION=1 |
+| Serveroptionen im Recovery-Labor | Redo, temporäre Dateien, temporäre InnoDB-Tabellen, Aria und encrypt_binlog aktiv. log_bin=0. Kein Binlog-Dateitest |
+| Fehlender Schlüsselpfad | Erneute Container-Erstellung abgewiesen. Bind-Mount erzeugte keinen Ersatzpfad |
+| Anderer zufälliger Schlüssel mit gleicher ID | Kalte Kopie des Laborvolumes war für die Testabfrage nicht verfügbar |
+| Wiederhergestellte Schlüsselkopie | Mit der zuvor gesicherten Kopie am Original-Laborvolume wieder healthy, synthetischer Prüfwert 47 gelesen |
+| Reichweite der Wiederherstellungsprobe | Lokale Kopie auf tmpfs. Organisatorische Übergabe, verschlüsseltes Offline-Escrow und Wiederanlauf auf Ersatzhardware stehen aus |
+
 ## Deployment nach gemeinsamer Freigabe
 
 1. Geprüfte Image-IDs von frontend und backend mit docker inspect --format '{{.Image}}' festhalten und lokal unter eindeutigen Rollback-Tags sichern. Compose-Dateien, Apache-Konfiguration und .env mit privaten Rechten auf dem verschlüsselten Backup-Medium sichern. Aktuellen Serve-Status festhalten.
